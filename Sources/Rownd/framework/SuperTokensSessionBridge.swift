@@ -246,7 +246,9 @@ internal enum SuperTokensSessionBridge {
     }
 
     private static func hasStoredCredentials(_ endpoint: NativeEmailVerificationEndpoint) -> Bool {
-        storedAccessToken(endpoint) != nil || SuperTokens.getRefreshToken() != nil || SuperTokens.getFrontToken() != nil
+        storedAccessToken(endpoint)?.isEmpty == false
+            || SuperTokens.getRefreshToken()?.isEmpty == false
+            || SuperTokens.getFrontToken()?.isEmpty == false
     }
 
     @MainActor
@@ -266,8 +268,10 @@ internal enum SuperTokensSessionBridge {
 
     @MainActor
     static func canSendVerification(_ start: NativeEmailVerificationStart) -> Bool {
-        start.mayCommit()
-            && storedAccessToken(start.endpoint).flatMap(stableSessionIdentity) == start.owner
+        guard start.mayCommit() else { return false }
+        let currentOwner = storedAccessToken(start.endpoint).flatMap(stableSessionIdentity)
+        return (currentOwner == start.owner || !hasStoredCredentials(start.endpoint))
+            && ownsVerification(start.ownership)
     }
 
     enum VerificationReplacementInstallation {
@@ -730,6 +734,7 @@ internal enum SuperTokensSessionBridge {
                 afterTerminalDispatch: afterTerminalReconciliationDispatch,
                 firstCommitAlreadyOccurred: false,
                 expectedSessionIdentity: expectedSessionIdentity,
+                isSignIn: isSignIn,
                 commitIf: commitIf,
                 persistState: persistState
             )
@@ -766,6 +771,7 @@ internal enum SuperTokensSessionBridge {
                 afterTerminalDispatch: afterTerminalReconciliationDispatch,
                 firstCommitAlreadyOccurred: true,
                 expectedSessionIdentity: expectedSessionIdentity,
+                isSignIn: isSignIn,
                 commitIf: commitIf,
                 persistState: persistState
             )
@@ -1054,28 +1060,34 @@ internal enum SuperTokensSessionBridge {
         afterTerminalDispatch: () async -> Void,
         firstCommitAlreadyOccurred: Bool,
         expectedSessionIdentity: SessionIdentity?,
+        isSignIn: Bool = false,
         commitIf: @MainActor () -> Bool,
         persistState: @escaping @MainActor (RowndState) -> Bool
     ) async -> Bool {
         var expectedAccessToken = expectedAccessToken
         var hasCommittedState = firstCommitAlreadyOccurred
+        var hasRecordedSignIn = firstCommitAlreadyOccurred && isSignIn
         for attempt in 0..<3 {
             let session = await onSessionQueue {
                 (generation: sessionGeneration, accessToken: SuperTokens.getAccessToken())
             }
             let requiresCommitPermission = !hasCommittedState
             let expectedAccessTokenForAttempt = expectedAccessToken
+            let shouldRecordSignIn = isSignIn && !hasRecordedSignIn
             let didDispatch = await MainActor.run {
                 guard !requiresCommitPermission || commitIf() else { return false }
-                return commitRowndSessionState(
+                let didCommit = commitRowndSessionState(
                     accessToken: session.accessToken,
                     stableIdentity: session.accessToken.flatMap(stableSessionIdentity),
                     replacing: expectedAccessTokenForAttempt,
                     persistState: persistState
                 )
+                if didCommit && shouldRecordSignIn { recordSignIn() }
+                return didCommit
             }
             guard didDispatch else { return false }
             hasCommittedState = true
+            if shouldRecordSignIn { hasRecordedSignIn = true }
             await afterDispatch(attempt)
 
             let verifiedSession = await onSessionQueue {

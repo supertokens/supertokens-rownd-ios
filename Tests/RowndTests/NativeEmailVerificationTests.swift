@@ -1141,6 +1141,155 @@ import Testing
         }
     }
 
+    private enum PreSendInterruption: CaseIterable {
+        case refresh401ServerRevoked, refresh401ServerRestored, otherUserSignedIn, otherUserSignedInThenCleared
+    }
+
+    @Test(arguments: PreSendInterruption.allCases)
+    private func preSendRefresh401DoesNotStrandRowndWhileKeepingOtherUsersUntouched(
+        _ scenario: PreSendInterruption
+    ) async throws {
+        let s0 = Self.token("s0")
+        let s1 = Self.token("s1")
+        let b = Self.token("b", userID: "other-user")
+        let replacementResponse = Self.verificationResponse(replacement: s1)
+        let server = try await LocalHTTPServer.start { request in
+            switch request.path {
+            case "/auth/protected", "/auth/session/refresh":
+                return .init(statusCode: 401, headers: [:])
+            default:
+                return scenario == .refresh401ServerRestored
+                    ? replacementResponse
+                    : .init(statusCode: 401, headers: [:])
+            }
+        }
+        defer { server.stop() }
+        try await withNativeSessionHarness(apiDomain: server.baseURL.absoluteString) {
+            let (start, store) = try await self.captureVerification(s0, storeToken: s0)
+            switch scenario {
+            case .refresh401ServerRevoked, .refresh401ServerRestored:
+                // A concurrent SDK 401 refresh clears S0 from Keychain before send while Rownd store still holds S0.
+                await #expect(throws: (any Error).self) {
+                    try await URLSession.shared.data(from: server.baseURL.appendingPathComponent("auth/protected"))
+                }
+                #expect(try await server.nextRequest().path == "/auth/protected")
+                #expect(try await server.nextRequest().path == "/auth/session/refresh")
+                #expect(SuperTokens.getRefreshToken() == nil)
+                #expect(SuperTokens.getFrontToken() == nil)
+                #expect(await MainActor.run { store.state.auth.accessToken } == s0)
+            case .otherUserSignedIn:
+                try await self.signIn(b)
+                await MainActor.run { store.dispatch(SetAuthState(payload: AuthState(accessToken: b))) }
+            case .otherUserSignedInThenCleared:
+                try await self.signIn(b)
+                await MainActor.run { store.dispatch(SetAuthState(payload: AuthState(accessToken: b))) }
+                _ = SuperTokensSessionBridge.clearLocalSessionArtifacts()
+            }
+
+            let outcome = await HubWebViewController.runNativeEmailVerification(
+                parameters: Self.verificationParameters,
+                start: start,
+                syncReplacementState: { identity, start in
+                    try await SuperTokensSessionBridge.syncReplacementRowndStateFromSuperTokens(
+                        expectedAccessToken: identity.accessToken,
+                        expectedPreviousRowndAccessToken: s0,
+                        fetchUserData: { _ in UserStateResponse(data: ["email": AnyCodable("verified@example.com")]) },
+                        persistState: { _ in true },
+                        start: start,
+                        installedIdentity: identity
+                    )
+                }
+            )
+
+            switch scenario {
+            case .refresh401ServerRevoked:
+                let verify = try await server.nextRequest()
+                #expect(verify.path == "/auth/user/email/verify?rowndPendingVerificationId=pending-123")
+                #expect(verify.headers["authorization"] == "Bearer \(s0)")
+                #expect(try await server.nextRequestIfAvailable() == nil)
+                #expect(outcome == .failed(.signedOut))
+                #expect(await SuperTokensSessionBridge.getAccessToken() == nil)
+                await MainActor.run {
+                    #expect(!store.state.auth.isAuthenticated)
+                    #expect(store.state.auth.accessToken == nil)
+                }
+            case .refresh401ServerRestored:
+                let verify = try await server.nextRequest()
+                #expect(verify.path == "/auth/user/email/verify?rowndPendingVerificationId=pending-123")
+                #expect(verify.headers["authorization"] == "Bearer \(s0)")
+                #expect(try await server.nextRequestIfAvailable() == nil)
+                #expect(outcome == .verified)
+                #expect(await SuperTokensSessionBridge.getAccessToken() == s1)
+                await MainActor.run {
+                    #expect(store.state.auth.accessToken == s1)
+                    #expect(store.state.user.data["email"]?.value as? String == "verified@example.com")
+                }
+            case .otherUserSignedIn, .otherUserSignedInThenCleared:
+                #expect(outcome == .failed(.superseded))
+                #expect(try await server.nextRequestIfAvailable() == nil)
+                #expect(await SuperTokensSessionBridge.getAccessToken() == (scenario == .otherUserSignedIn ? b : nil))
+                #expect(await MainActor.run { store.state.auth.accessToken } == b)
+            }
+        }
+    }
+
+    @Test func ordinarySignInReconciliationFallbackAdvancesVerificationOwnership() async throws {
+        try await withNativeSessionHarness {
+            let s0 = Self.token("s0")
+            let bInitial = Self.token("b", expiry: 1800, userID: "other-user")
+            let bRotated = Self.token("b", expiry: 3600, userID: "other-user")
+            let (start, store) = try await self.captureVerification(s0, storeToken: s0)
+            #expect(SuperTokensSessionBridge.ownsVerification(start.ownership))
+
+            // Simulate SuperTokensURLProtocol installing User B directly on ordinary Google sign-in.
+            #expect(SuperTokens.installSession(
+                accessToken: bInitial,
+                refreshToken: "b-refresh",
+                frontToken: SuperTokensSessionBridge.buildFrontToken(from: bInitial)
+            ))
+            _ = await SuperTokensSessionBridge.syncRowndAuthStateFromSuperTokens(
+                afterTokenRead: {
+                    // Rotating User B forces syncRowndAuthStateFromSuperTokens down reconcileRowndAuthState.
+                    #expect(await SuperTokensSessionBridge.attemptRefresh {
+                        SDKStorage.set("st-storage-item-st-access-token", value: bRotated)
+                            && FrontToken.setItem(frontToken: SuperTokensSessionBridge.buildFrontToken(from: bRotated))
+                    })
+                },
+                isSignIn: true,
+                persistState: { _ in true }
+            )
+
+            #expect(await MainActor.run { store.state.auth.accessToken } == bRotated)
+            #expect(!SuperTokensSessionBridge.ownsVerification(start.ownership))
+            _ = SuperTokensSessionBridge.clearLocalSessionArtifacts()
+            #expect(await !MainActor.run { SuperTokensSessionBridge.canSendVerification(start) })
+        }
+    }
+
+    @Test func emptyAntiCSRFIsOmittedFromVerificationAndRevocationRequests() throws {
+        let s0 = Self.token("s0")
+        let verifyRequest = try HubWebViewController.nativeEmailVerificationRequest(
+            parameters: Self.verificationParameters,
+            apiDomain: "https://api.example.com",
+            apiBasePath: "/auth",
+            tokens: SuperTokensSessionTokens(
+                accessToken: s0,
+                refreshToken: "refresh-s0",
+                frontToken: SuperTokensSessionBridge.buildFrontToken(from: s0),
+                antiCSRF: ""
+            )
+        )
+        #expect(verifyRequest.value(forHTTPHeaderField: "anti-csrf") == nil)
+
+        let revokeRequest = try HubWebViewController.issuedSessionRevocationRequest(
+            issuedAccessToken: s0,
+            apiDomain: "https://api.example.com",
+            apiBasePath: "/auth",
+            antiCSRF: ""
+        )
+        #expect(revokeRequest.value(forHTTPHeaderField: "anti-csrf") == nil)
+    }
+
     @Test(arguments: [200, 307, 503])
     func revocationTransportRequires2xxAndNeverFollowsRedirects(_ status: Int) async throws {
         let server = try await LocalHTTPServer.start { _ in

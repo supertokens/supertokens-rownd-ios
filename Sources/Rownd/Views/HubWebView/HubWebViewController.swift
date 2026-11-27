@@ -484,7 +484,9 @@ public class HubWebViewController: UIViewController, WKUIDelegate {
         if let tokens {
             request.setValue("Bearer \(tokens.accessToken)", forHTTPHeaderField: "Authorization")
             request.setValue("header", forHTTPHeaderField: "st-auth-mode")
-            request.setValue(tokens.antiCSRF, forHTTPHeaderField: "anti-csrf")
+            if let antiCSRF = tokens.antiCSRF, !antiCSRF.isEmpty {
+                request.setValue(antiCSRF, forHTTPHeaderField: "anti-csrf")
+            }
             request.setValue("anti-csrf", forHTTPHeaderField: "rid")
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: [
@@ -524,7 +526,9 @@ public class HubWebViewController: UIViewController, WKUIDelegate {
         request.setValue("Bearer \(issuedAccessToken)", forHTTPHeaderField: "Authorization")
         request.setValue("header", forHTTPHeaderField: "st-auth-mode")
         request.setValue("session", forHTTPHeaderField: "rid")
-        request.setValue(antiCSRF, forHTTPHeaderField: "anti-csrf")
+        if let antiCSRF, !antiCSRF.isEmpty {
+            request.setValue(antiCSRF, forHTTPHeaderField: "anti-csrf")
+        }
         return request
     }
 
