@@ -424,6 +424,25 @@ final class RowndManageAccountEmailUITests: XCTestCase {
             XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10), "Custom URL scheme did not dispatch to the app")
         }
 
+        if race == .delayedHubStartupRefresh {
+            // The Hub asks the native SDK to verify only after its startup authentication settles, so delay that
+            // authentication (an S0 refresh) and then let it complete with tokens that verification will make stale.
+            let startupRace = try await waitForStaleRefreshRace { response in
+                (response["heldRefresh"] as? [String: Any])?["lifecycle"] as? String == "held"
+            }
+            let startupRefresh = try XCTUnwrap(startupRace["heldRefresh"] as? [String: Any])
+            XCTAssertEqual(
+                startupRefresh["sessionHandle"] as? String,
+                initiatingSessionHandle,
+                "Held startup refresh must belong to initiating session S0"
+            )
+            XCTAssertNil(
+                startupRace["verificationStatusCode"],
+                "Verification finished before the Hub's startup authentication; race=\(startupRace)"
+            )
+            _ = try await updateStaleRefreshRace(action: "release-stale-refresh")
+        }
+
         try waitForLabel(app.staticTexts["e2e-sdk-state"], toEqual: "ready")
         try waitForLabel(app.staticTexts["e2e-auth-state"], toEqual: "authenticated")
         let verificationRequest = try await waitForCapturedEmailVerification()
@@ -463,7 +482,7 @@ final class RowndManageAccountEmailUITests: XCTestCase {
             let heldRace = try await waitForStaleRefreshRace { response in
                 let refresh = response["heldRefresh"] as? [String: Any]
                 let profile = response["heldProfile"] as? [String: Any]
-                return refresh?["lifecycle"] as? String == "held"
+                return refresh?["responseFinished"] as? Bool == true
                     && response["verificationStatusCode"] as? Int == 200
                     && profile?["lifecycle"] as? String == "held"
             }
@@ -474,18 +493,6 @@ final class RowndManageAccountEmailUITests: XCTestCase {
             )
             XCTAssertTrue(webView.exists, "Profile hold must keep the verification WebView open")
 
-            let releasedRace = try await updateStaleRefreshRace(action: "release-stale-refresh")
-            try assertRaceEventOrder(
-                releasedRace,
-                earlier: "replacement-profile-held",
-                later: "stale-refresh-released"
-            )
-            _ = try await waitForStaleRefreshRace { response in
-                let refresh = response["heldRefresh"] as? [String: Any]
-                return refresh?["lifecycle"] as? String == "released"
-                    && refresh?["releaseReason"] as? String == "manual"
-                    && refresh?["responseFinished"] as? Bool == true
-            }
             let postReleaseRace = try await waitForPostReleaseRefreshOrStableQuietWindow(
                 app: app,
                 replacementSessionHandle: replacementSessionHandle
@@ -931,8 +938,9 @@ final class RowndManageAccountEmailUITests: XCTestCase {
             "Race harness timed out or disconnected instead of exercising the intended release: \(events)"
         )
         XCTAssertEqual(response["refreshCandidateReserved"] as? Bool, true)
-        XCTAssertEqual(heldRefresh["lifecycle"] as? String, "held")
-        XCTAssertEqual(heldRefresh["responseFinished"] as? Bool, false)
+        XCTAssertEqual(heldRefresh["lifecycle"] as? String, "released")
+        XCTAssertEqual(heldRefresh["releaseReason"] as? String, "manual")
+        XCTAssertEqual(heldRefresh["responseFinished"] as? Bool, true)
         XCTAssertEqual(heldProfile["lifecycle"] as? String, "held")
         XCTAssertEqual(heldProfile["responseFinished"] as? Bool, false)
         XCTAssertEqual(heldRefresh["statusCode"] as? Int, 200)
@@ -946,7 +954,9 @@ final class RowndManageAccountEmailUITests: XCTestCase {
             replacementSessionHandle,
             "Held profile request must belong to replacement session S1"
         )
-        try assertRaceEventOrder(response, earlier: "refresh-response-held", later: "verification-finished")
+        try assertRaceEventOrder(response, earlier: "refresh-response-held", later: "stale-refresh-released")
+        try assertRaceEventOrder(response, earlier: "stale-refresh-released", later: "refresh-response-finished")
+        try assertRaceEventOrder(response, earlier: "refresh-response-finished", later: "verification-finished")
         try assertRaceEventOrder(response, earlier: "verification-finished", later: "replacement-profile-held")
     }
 

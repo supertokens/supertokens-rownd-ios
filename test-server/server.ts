@@ -423,7 +423,12 @@ function observeRaceRefreshRequest(req: express.Request, res: express.Response) 
     interceptStaleRefreshResponse(race, req, res);
     return;
   }
-  if (race.heldRefresh?.lifecycle === 'released' && race.heldRefresh.releaseReason === 'manual') {
+  // Only refreshes after verification replaced S0 are stale; earlier ones legitimately use S0.
+  if (
+    race.heldRefresh?.lifecycle === 'released' &&
+    race.heldRefresh.releaseReason === 'manual' &&
+    race.verificationStatusCode === 200
+  ) {
     observePostReleaseRefresh(race, res);
   }
 }
@@ -999,15 +1004,13 @@ async function createIntegrationHarness(): Promise<IntegrationHarness> {
       recordRaceEvent(race, 'armed');
     } else if (action === 'release-stale-refresh') {
       const race = staleRefreshRace;
-      if (
-        race.heldRefresh?.lifecycle !== 'held' ||
-        !race.refreshControl?.isActive() ||
-        race.heldProfile?.lifecycle !== 'held'
-      ) {
+      // The Hub only asks the native SDK to verify after its startup authentication settles, so the held
+      // startup refresh is released before verification starts; the test asserts that ordering itself.
+      if (race.heldRefresh?.lifecycle !== 'held' || !race.refreshControl?.isActive()) {
         res.status(409).json({
           ...staleRefreshRaceState(),
           status: 'ERROR',
-          message: 'Active refresh and replacement profile holds are required before stale release',
+          message: 'An active startup refresh hold is required before release',
         });
         return;
       }
