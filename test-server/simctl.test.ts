@@ -58,6 +58,6 @@ test('destination resolution fails clearly instead of hanging on a wedged servic
   fakeXcrun(t, 'setInterval(() => {}, 1000);');
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const resolving = resolveSimulatorDestinations(['platform=iOS Simulator,name=iPhone 17']);
-  t.mock.timers.tick(60_000);
-  await assert.rejects(resolving, /simctl list --json did not finish within 60s/);
+  t.mock.timers.tick(120_000);
+  await assert.rejects(resolving, /simctl list --json did not finish within 120s/);
 });

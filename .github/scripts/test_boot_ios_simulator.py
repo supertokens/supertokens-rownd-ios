@@ -10,8 +10,8 @@ spec = importlib.util.spec_from_file_location('boot', Path(__file__).with_name('
 boot = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(boot)
 
-# Worst case for the boot helper alone; setup-ios-simulator.sh adds ~160s within a 15-minute step.
-BOOT_BUDGET = 750
+# Worst case for the boot helper alone; setup-ios-simulator.sh adds ~160s within a 20-minute step.
+BOOT_BUDGET = 1000
 
 
 def label(command):
@@ -39,7 +39,7 @@ class BootTests(unittest.TestCase):
 
         def responsive(udid):
             # Two bounded device listings.
-            calls.append((['xcrun', 'simctl', 'list-responsive', udid], 60))
+            calls.append((['xcrun', 'simctl', 'list-responsive', udid], 180))
             return responsive_results.pop(0)
 
         result = boot.boot('test-udid', 'ios-26-2', 'iphone-17', runner, creator, responsive)
@@ -105,7 +105,7 @@ class BootTests(unittest.TestCase):
                     return outputs[len(calls) - 1]
 
                 self.assertIs(boot.is_responsive('test-udid', capturer), expected)
-                self.assertLessEqual(sum(timeout for _, timeout in calls), 60)
+                self.assertLessEqual(sum(timeout for _, timeout in calls), 180)
 
     def test_timeout_kills_command_and_child(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -54,10 +54,11 @@ def create_device(runtime, device_type, capturer=capture):
 
 
 def is_responsive(udid, capturer=capture):
-    # bootstatus has reported "Finished" while CoreSimulatorService stopped answering
-    # every later simctl call, so require a working device listing before handing off.
+    # bootstatus has reported "Finished" while CoreSimulatorService stopped answering later
+    # simctl calls, so require a working device listing before handing off. Healthy CI boots
+    # still keep the service busy for 60-90s after "Finished".
     for _ in range(2):
-        output = capturer(['xcrun', 'simctl', 'list', 'devices', '--json'], 30)
+        output = capturer(['xcrun', 'simctl', 'list', 'devices', '--json'], 90)
         if output is None:
             continue
         try:

@@ -16,8 +16,8 @@ function compareVersions(left: string, right: string) {
 }
 
 export async function resolveSimulatorDestinations(destinations: string[]) {
-  // A loaded CI host has needed tens of seconds to answer; a wedged service never does.
-  const inventory: Inventory = JSON.parse(await simctl(['list', '--json'], 60_000));
+  // Right after a boot, a loaded CI host has needed 60-90s to answer; a wedged service never does.
+  const inventory: Inventory = JSON.parse(await simctl(['list', '--json'], 120_000));
   return destinations.map((destination) => {
     const fields = new Map(destination.split(',').map((part) => {
       const separator = part.indexOf('=');
