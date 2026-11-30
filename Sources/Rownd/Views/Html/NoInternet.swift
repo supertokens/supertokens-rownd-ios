@@ -10,7 +10,12 @@ func escapeHTML(_ value: String) -> String {
         .replacingOccurrences(of: "'", with: "&#39;")
 }
 
-@MainActor func NoInternetHTML(appConfig: AppConfigState?, host: String, errorCode: Int) -> String {
+@MainActor func NoInternetHTML(
+    appConfig: AppConfigState?,
+    host: String,
+    errorCode: Int,
+    kind: HubWebViewController.HubLoadFailure.Kind = .connection
+) -> String {
     let hasAppConfig = appConfig != nil
     let fontSize = Rownd.config.customizations.defaultFontSize
     let escapedHost = escapeHTML(host)
@@ -22,6 +27,23 @@ func escapeHTML(_ value: String) -> String {
     }
 
     let primaryColor = (isDarkMode ? appConfig?.config?.hub?.customizations?.primaryColorDarkMode : appConfig?.config?.hub?.customizations?.primaryColor) ?? "#5b13df"
+
+    let title: String
+    let message: String
+    let hint: String
+    let icon: String
+    switch kind {
+    case .connection:
+        title = "Connection failed"
+        message = "Please check your connection and try again"
+        hint = "On a VPN? Try turning it off"
+        icon = "<div class=\"wifi \(isDarkMode ? "wifi-dark" : "")\"></div>"
+    case .blockedByDevicePolicy:
+        title = "Sign-in blocked"
+        message = "Sign-in was blocked by a content filter or Screen Time setting on this device."
+        hint = "Check Screen Time, device management profiles, or filtering apps, then try again"
+        icon = ""
+    }
 
     return """
         <html>
@@ -43,9 +65,9 @@ func escapeHTML(_ value: String) -> String {
                 </script>
             </head>
             <body>
-                <h1>Connection failed</h1>
-                <p>Please check your connection and try again</p>
-                <p class="hint">On a VPN? Try turning it off</p>
+                <h1>\(title)</h1>
+                <p>\(message)</p>
+                <p class="hint">\(hint)</p>
                 <div class="diagnostics">
                     <div class="diagnostic-row">
                         <span class="diagnostic-label">Host</span>
@@ -56,7 +78,7 @@ func escapeHTML(_ value: String) -> String {
                         <span class="diagnostic-value">\(errorCode)</span>
                     </div>
                 </div>
-                <div class="wifi \(isDarkMode ? "wifi-dark":"")"></div>
+                \(icon)
                 <button onclick="tryAgain()">Try again<span></span></button>
             </body>
         </html>

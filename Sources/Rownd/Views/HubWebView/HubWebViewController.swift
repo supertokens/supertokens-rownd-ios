@@ -100,6 +100,22 @@ public class HubWebViewController: UIViewController, WKUIDelegate {
         let errorDomain: String
         let errorCode: Int
 
+        enum Kind: String {
+            case connection
+            case blockedByDevicePolicy
+        }
+
+        // WebKit's private _WKLegacyErrorDomain; no public Swift constant exists.
+        static let webKitErrorDomain = "WebKitErrorDomain"
+        // 104 content blocker, 105 content filter (Screen Time / MDM / filtering DNS or VPN), 106 restrictions.
+        static let blockedErrorCodes: Set<Int> = [104, 105, 106]
+
+        var kind: Kind {
+            errorDomain == Self.webKitErrorDomain && Self.blockedErrorCodes.contains(errorCode)
+                ? .blockedByDevicePolicy
+                : .connection
+        }
+
         var event: RowndEvent {
             RowndEvent(event: .hubLoadFailed, data: [
                 "host": AnyCodable(host),
@@ -1073,7 +1089,7 @@ extension HubWebViewController: WKScriptMessageHandler, WKNavigationDelegate {
     func handleProvisionalNavigationFailure(_ error: Error, in webView: WKWebView) {
         guard let failure = Self.hubLoadFailure(error: error, configuredURL: url) else { return }
 
-        logger.error("Hub load failed: host=\(failure.host) error_domain=\(failure.errorDomain) error_code=\(failure.errorCode)")
+        logger.error("Hub load failed: host=\(failure.host) error_domain=\(failure.errorDomain) error_code=\(failure.errorCode) kind=\(failure.kind.rawValue)")
         RowndEventEmitter.emit(failure.event)
 
         let store = Context.currentContext.store
@@ -1081,7 +1097,8 @@ extension HubWebViewController: WKScriptMessageHandler, WKNavigationDelegate {
             NoInternetHTML(
                 appConfig: store.state.appConfig,
                 host: failure.host,
-                errorCode: failure.errorCode
+                errorCode: failure.errorCode,
+                kind: failure.kind
             ),
             baseURL: Self.offlinePageURL
         )

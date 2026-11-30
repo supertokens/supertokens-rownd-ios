@@ -62,13 +62,15 @@ private struct OfflineScreenPreview: View {
 @MainActor private func offlineScreen(
     darkMode: Bool,
     primaryColor: String = "#5b13df",
-    fontSize: CGFloat = RowndCustomizations.scaledDefaultFontSize()
+    fontSize: CGFloat = RowndCustomizations.scaledDefaultFontSize(),
+    kind: HubWebViewController.HubLoadFailure.Kind = .connection
 ) -> some View {
     Rownd.config.customizations.defaultFontSize = fontSize
     let html = NoInternetHTML(
         appConfig: previewAppConfig(darkMode: darkMode, primaryColor: primaryColor),
         host: "{appName}.rownd-hub.supertokens.com",
-        errorCode: URLError.notConnectedToInternet.rawValue
+        errorCode: kind == .blockedByDevicePolicy ? 105 : URLError.notConnectedToInternet.rawValue,
+        kind: kind
     )
     return OfflineScreenPreview(html: html, darkMode: darkMode)
 }
@@ -86,6 +88,12 @@ struct NoInternet_Previews: PreviewProvider {
 
         offlineScreen(darkMode: false, fontSize: 24)
             .previewDisplayName("Light, large text")
+
+        offlineScreen(darkMode: false, kind: .blockedByDevicePolicy)
+            .previewDisplayName("Blocked (content filter), Light")
+
+        offlineScreen(darkMode: true, kind: .blockedByDevicePolicy)
+            .previewDisplayName("Blocked (content filter), Dark")
     }
 }
 #endif
