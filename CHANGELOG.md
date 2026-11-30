@@ -1,5 +1,26 @@
 # Changelog
 
+## <small>0.2.10 (2026-11-30)</small>
+
+* test: avoid competing navigations in email-change ownership fixtures ([119dbbc](https://github.com/supertokens/supertokens-rownd-ios/commit/119dbbc))
+* test: delay Hub startup auth before native email verification ([240ac6d](https://github.com/supertokens/supertokens-rownd-ios/commit/240ac6d))
+* test: isolate email-change retries from leftover HTTP connections ([2a0c367](https://github.com/supertokens/supertokens-rownd-ios/commit/2a0c367))
+* test: run E2E against rownd-nodejs plugin 2.2.0 ([6c03774](https://github.com/supertokens/supertokens-rownd-ios/commit/6c03774))
+* ci: allow CoreSimulator time to settle after boot ([b5cc188](https://github.com/supertokens/supertokens-rownd-ios/commit/b5cc188))
+* ci: boot iOS simulator after E2E backend is ready ([975289a](https://github.com/supertokens/supertokens-rownd-ios/commit/975289a))
+* ci: give a cold CoreSimulatorService time to start ([12ac981](https://github.com/supertokens/supertokens-rownd-ios/commit/12ac981))
+* ci: pin release E2E to Hub v0.0.11 ([6172fa3](https://github.com/supertokens/supertokens-rownd-ios/commit/6172fa3))
+* ci: recover from wedged CoreSimulator during iOS simulator setup ([04c73bb](https://github.com/supertokens/supertokens-rownd-ios/commit/04c73bb))
+* fix: bind iOS email verification to its initiating session ([cb5ae2c](https://github.com/supertokens/supertokens-rownd-ios/commit/cb5ae2c))
+* fix: close the icon gap on the content-filter screen ([a286e6a](https://github.com/supertokens/supertokens-rownd-ios/commit/a286e6a))
+* fix: discard a verification session nobody will adopt ([36dfb60](https://github.com/supertokens/supertokens-rownd-ios/commit/36dfb60))
+* fix: do not discard a verification session over an unhydrated store ([471f835](https://github.com/supertokens/supertokens-rownd-ios/commit/471f835))
+* fix: handle pre-send 401 session clears and sign-in reconciliation in email verification ([cb0e9f3](https://github.com/supertokens/supertokens-rownd-ios/commit/cb0e9f3))
+* fix: keep native email verification alive past Hub dismissal ([c539571](https://github.com/supertokens/supertokens-rownd-ios/commit/c539571))
+* fix: retain restored sessions on email verification failure ([ce1a968](https://github.com/supertokens/supertokens-rownd-ios/commit/ce1a968))
+* fix: revoke unadopted email verification sessions ([e4e23e8](https://github.com/supertokens/supertokens-rownd-ios/commit/e4e23e8))
+* fix: show a content-filter screen when the Hub load is blocked ([ace650c](https://github.com/supertokens/supertokens-rownd-ios/commit/ace650c))
+
 ## <small>0.2.9 (2026-10-16)</small>
 
 * fix: resume email changes after owned native sign-in ([1488af9](https://github.com/supertokens/supertokens-rownd-ios/commit/1488af9))

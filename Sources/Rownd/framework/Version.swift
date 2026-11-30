@@ -1,1 +1,1 @@
-internal let SDK_VERSION = "0.2.9"
+internal let SDK_VERSION = "0.2.10"
