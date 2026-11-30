@@ -82,11 +82,13 @@ jobs:
     if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || !inputs.skip_e2e)
     runs-on: macos-15-intel
     # Keep the E2E step deadline below the job deadline so diagnostics can run.
-    timeout-minutes: 75
+    timeout-minutes: 85
     env:
       IOS_E2E_BACKEND_STARTUP_TIMEOUT_MS: '600000'
       # Image downloads have a separate prefetch budget; this bounds container readiness.
-      IOS_E2E_CONTAINER_STARTUP_TIMEOUT_MS: '180000'
+      # Core has needed over 180s on the 4-CPU Intel runner when the host was under load.
+      IOS_E2E_CONTAINER_STARTUP_TIMEOUT_MS: '300000'
+      IOS_E2E_SIMULATOR_SETUP_SCRIPT: .github/scripts/setup-ios-simulator.sh
       DEBUG: testcontainers,testcontainers:pull
     steps:
       - name: Checkout iOS SDK
@@ -136,18 +138,14 @@ jobs:
         timeout-minutes: 10
         uses: ./.github/actions/cache-swift
 
-      - name: Prepare iOS simulator
-        timeout-minutes: 10
-        run: bash .github/scripts/setup-ios-simulator.sh
-
       - name: Run E2E tests
-        timeout-minutes: 50
+        timeout-minutes: 60
         env:
           IOS_E2E_DIAGNOSTICS_DIR: ${{ runner.temp }}/ios-e2e-diagnostics
           IOS_E2E_UI_RESULTS_DIR: ${{ runner.temp }}/ios-e2e-ui-results
           IOS_LOCAL_HUB_REPO: ${{ github.workspace }}/supertokens-rownd-hub
         run: |
-          node --import tsx --test test-server/diagnostics.test.ts test-server/ui-command.test.ts test-server/simulator-destination.test.ts test-server/serial-task-queue.test.ts test-server/startup.test.ts
+          node --import tsx --test test-server/diagnostics.test.ts test-server/ui-command.test.ts test-server/simulator-destination.test.ts test-server/serial-task-queue.test.ts test-server/startup.test.ts test-server/simulator-setup.test.ts
           npm run test:e2e
 
       - name: Collect E2E failure resources

@@ -6,6 +6,7 @@ import { backendStartupTimeoutMs, logDockerDiagnostics } from './startup';
 import { collectResourceDiagnostics } from './resource-diagnostics';
 import { resultBundleArgs, uiCommandArgs } from './ui-command';
 import { resolveSimulatorDestinations } from './simulator-destination';
+import { prepareSimulator } from './simulator-setup';
 
 const harnessPort = Number(process.env.IOS_HARNESS_PORT || 3100);
 const apiUrl = `http://127.0.0.1:${harnessPort}`;
@@ -38,9 +39,9 @@ function start(command: string, args: string[], env = environment, cwd = process
   });
 }
 
-async function run(command: string, args: string[], cwd = process.cwd()) {
+async function run(command: string, args: string[], cwd = process.cwd(), env = environment) {
   const started = Date.now();
-  const child = start(command, args, environment, cwd);
+  const child = start(command, args, env, cwd);
   activeCommand = child;
 
   try {
@@ -231,6 +232,15 @@ async function main() {
     await Promise.all([waitForHealth(`${apiUrl}/health`, startupTimeoutMs), waitForHealth(hubHealthUrl)]);
     backendReady = true;
     if (process.env.IOS_E2E_DIAGNOSTICS_DIR) await collectResourceDiagnostics('ready');
+    const simulatorSetupScript = process.env.IOS_E2E_SIMULATOR_SETUP_SCRIPT;
+    if (simulatorSetupScript) {
+      // A cold simulator boot starves the Docker VM on CI, so boot only after the backend is ready.
+      const exported = await prepareSimulator((githubEnv) => run('bash', [simulatorSetupScript], process.cwd(),
+        { ...environment, GITHUB_ENV: githubEnv }));
+      Object.assign(environment, exported);
+      Object.assign(process.env, exported);
+      assertResourcesRunning();
+    }
     if (!process.env.IOS_E2E_UI_SCRIPT) {
       await runBuiltSuite();
     } else {
