@@ -9,10 +9,22 @@ sdk_version="$(xcrun --sdk iphonesimulator --show-sdk-version)"
 runtime_version="$(echo "$sdk_version" | cut -d. -f1,2)"
 device_type=com.apple.CoreSimulator.SimDeviceType.iPhone-17
 runtime_id=""
+boot_script="$(dirname "$0")/boot-ios-simulator.py"
+
+# CoreSimulatorService can wedge and leave simctl hanging forever; bound every call.
+bounded_simctl() {
+  local seconds="$1"
+  shift
+  python3 "$boot_script" bounded "$seconds" xcrun simctl "$@"
+}
 
 # CoreSimulator can still be discovering installed runtimes after switching Xcode.
 for attempt in 1 2 3; do
-  runtimes="$(xcrun simctl list runtimes --json)"
+  if ! runtimes="$(bounded_simctl 30 list runtimes --json)"; then
+    echo "::warning::simctl list runtimes failed; restarting CoreSimulatorService"
+    killall -9 com.apple.CoreSimulator.CoreSimulatorService || true
+    runtimes='{"runtimes":[]}'
+  fi
   runtime_id="$(jq -r --arg version "$runtime_version" --arg type "$device_type" '
     [.runtimes[] | select(.isAvailable == true)
       | select(.identifier | startswith("com.apple.CoreSimulator.SimRuntime.iOS-"))
@@ -31,13 +43,13 @@ if [[ -z "$runtime_id" ]]; then
   exit 1
 fi
 
-devices="$(xcrun simctl list devices available --json)"
+devices="$(bounded_simctl 30 list devices available --json)"
 udid="$(jq -r --arg runtime "$runtime_id" --arg type "$device_type" '
   [.devices[$runtime][]? | select(.isAvailable == true and .deviceTypeIdentifier == $type)]
   | sort_by(.state != "Booted", .udid) | first | .udid // empty
 ' <<< "$devices")"
 if [[ -z "$udid" ]]; then
-  udid="$(xcrun simctl create 'iPhone 17' "$device_type" "$runtime_id")"
+  udid="$(bounded_simctl 30 create 'iPhone 17' "$device_type" "$runtime_id")"
 fi
 
 echo "Using iPhone 17: $udid ($runtime_id, SDK $sdk_version)"
@@ -51,4 +63,4 @@ fallback_runtime_id="$(jq -r --arg primary "$runtime_id" --arg type "$device_typ
   | last | .identifier // $primary
 ' <<< "$runtimes")"
 echo "If readiness fails: fresh CI device on $fallback_runtime_id (newest supported alternate, or same runtime if none)"
-python3 "$(dirname "$0")/boot-ios-simulator.py" "$udid" "$fallback_runtime_id" "$device_type"
+python3 "$boot_script" "$udid" "$fallback_runtime_id" "$device_type"

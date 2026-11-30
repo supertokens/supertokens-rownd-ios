@@ -50,7 +50,7 @@ jobs:
           scheme: Rownd
 
       - name: Prepare iOS simulator
-        timeout-minutes: 10
+        timeout-minutes: 15
         run: bash .github/scripts/setup-ios-simulator.sh
 
       - name: Run package and unit tests
@@ -71,7 +71,7 @@ jobs:
           xcode-version: 26.0.1
 
       - name: Prepare iOS simulator
-        timeout-minutes: 10
+        timeout-minutes: 15
         run: bash .github/scripts/setup-ios-simulator.sh
 
       - name: Run CocoaPods consumer runtime test
@@ -145,7 +145,7 @@ jobs:
           IOS_E2E_UI_RESULTS_DIR: ${{ runner.temp }}/ios-e2e-ui-results
           IOS_LOCAL_HUB_REPO: ${{ github.workspace }}/supertokens-rownd-hub
         run: |
-          node --import tsx --test test-server/diagnostics.test.ts test-server/ui-command.test.ts test-server/simulator-destination.test.ts test-server/serial-task-queue.test.ts test-server/startup.test.ts test-server/simulator-setup.test.ts
+          node --import tsx --test test-server/diagnostics.test.ts test-server/ui-command.test.ts test-server/simctl.test.ts test-server/simulator-destination.test.ts test-server/serial-task-queue.test.ts test-server/startup.test.ts test-server/simulator-setup.test.ts
           npm run test:e2e
 
       - name: Collect E2E failure resources
