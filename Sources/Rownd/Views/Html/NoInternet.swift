@@ -171,6 +171,10 @@ func CSS(fontSize: CGFloat, isDarkMode: Bool, primaryColor: String) -> String {
             border: none;
             position: relative;
         }
+        /* Screens without the icon: the diagnostics margin alone separates them. */
+        .diagnostics + button {
+            margin-top: 0;
+        }
         @keyframes button-loading-spinner {
             from {
               transform: rotate(0turn);
