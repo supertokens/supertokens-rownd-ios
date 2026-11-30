@@ -248,7 +248,7 @@ async function main() {
       // A cold simulator boot starves the Docker VM on CI, so boot only after the backend is ready.
       // The script bounds each simctl call and its fallback; this is a backstop.
       const exported = await prepareSimulator((githubEnv) => run('bash', [simulatorSetupScript], process.cwd(),
-        { ...environment, GITHUB_ENV: githubEnv }, 20 * 60_000));
+        { ...environment, GITHUB_ENV: githubEnv }, 25 * 60_000));
       Object.assign(environment, exported);
       Object.assign(process.env, exported);
       assertResourcesRunning();

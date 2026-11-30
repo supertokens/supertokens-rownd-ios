@@ -126,12 +126,13 @@ class ProvisioningTests(unittest.TestCase):
         self.assertEqual([call[2] for call in calls if call[1] == 'bootstatus'], [PRIMARY, FALLBACK])
         self.assertIn(f'IOS_SIMULATOR_UDID={FALLBACK}\n', environment)
 
-    def test_failed_runtime_listing_restarts_service_and_retries(self):
+    def test_hung_runtime_listing_fails_without_restarting_service(self):
+        # A restart would discard the service's in-progress runtime discovery.
         result, calls, environment = self.provision(runtime_failures=1)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(['killall', '-9', 'com.apple.CoreSimulator.CoreSimulatorService'], calls)
-        self.assertEqual(sum(call[:3] == ['simctl', 'list', 'runtimes'] for call in calls), 2)
-        self.assertIn(f'IOS_SIMULATOR_UDID={PRIMARY}\n', environment)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(any(call[0] in ('killall', 'pkill') for call in calls))
+        self.assertFalse(any(call[1] == 'bootstatus' for call in calls))
+        self.assertEqual(environment, '')
 
     def test_versions_are_sorted_numerically_for_fallback(self):
         result, calls, _ = self.provision(runtimes=[runtime('26.0'), runtime('26.10'), runtime('26.2')],

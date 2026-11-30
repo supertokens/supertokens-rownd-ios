@@ -50,7 +50,7 @@ jobs:
           scheme: Rownd
 
       - name: Prepare iOS simulator
-        timeout-minutes: 20
+        timeout-minutes: 25
         run: bash .github/scripts/setup-ios-simulator.sh
 
       - name: Run package and unit tests
@@ -71,7 +71,7 @@ jobs:
           xcode-version: 26.0.1
 
       - name: Prepare iOS simulator
-        timeout-minutes: 20
+        timeout-minutes: 25
         run: bash .github/scripts/setup-ios-simulator.sh
 
       - name: Run CocoaPods consumer runtime test

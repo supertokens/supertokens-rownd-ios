@@ -10,8 +10,8 @@ spec = importlib.util.spec_from_file_location('boot', Path(__file__).with_name('
 boot = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(boot)
 
-# Worst case for the boot helper alone; setup-ios-simulator.sh adds ~160s within a 20-minute step.
-BOOT_BUDGET = 1000
+# Worst case for the boot helper alone; setup-ios-simulator.sh adds ~250s within a 25-minute step.
+BOOT_BUDGET = 1100
 
 
 def label(command):
@@ -34,7 +34,7 @@ class BootTests(unittest.TestCase):
         def creator(runtime, device_type):
             self.assertEqual(runtime, 'ios-26-2')
             self.assertEqual(device_type, 'iphone-17')
-            calls.append((['xcrun', 'simctl', 'create'], 45))
+            calls.append((['xcrun', 'simctl', 'create'], 120))
             return created_udid
 
         def responsive(udid):

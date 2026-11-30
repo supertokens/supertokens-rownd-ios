@@ -19,12 +19,9 @@ bounded_simctl() {
 }
 
 # CoreSimulator can still be discovering installed runtimes after switching Xcode.
+# Its first call starts the service, which has taken over 30s on CI.
 for attempt in 1 2 3; do
-  if ! runtimes="$(bounded_simctl 30 list runtimes --json)"; then
-    echo "::warning::simctl list runtimes failed; restarting CoreSimulatorService"
-    killall -9 com.apple.CoreSimulator.CoreSimulatorService || true
-    runtimes='{"runtimes":[]}'
-  fi
+  runtimes="$(bounded_simctl 120 list runtimes --json)"
   runtime_id="$(jq -r --arg version "$runtime_version" --arg type "$device_type" '
     [.runtimes[] | select(.isAvailable == true)
       | select(.identifier | startswith("com.apple.CoreSimulator.SimRuntime.iOS-"))
@@ -43,13 +40,13 @@ if [[ -z "$runtime_id" ]]; then
   exit 1
 fi
 
-devices="$(bounded_simctl 30 list devices available --json)"
+devices="$(bounded_simctl 60 list devices available --json)"
 udid="$(jq -r --arg runtime "$runtime_id" --arg type "$device_type" '
   [.devices[$runtime][]? | select(.isAvailable == true and .deviceTypeIdentifier == $type)]
   | sort_by(.state != "Booted", .udid) | first | .udid // empty
 ' <<< "$devices")"
 if [[ -z "$udid" ]]; then
-  udid="$(bounded_simctl 30 create 'iPhone 17' "$device_type" "$runtime_id")"
+  udid="$(bounded_simctl 60 create 'iPhone 17' "$device_type" "$runtime_id")"
 fi
 
 echo "Using iPhone 17: $udid ($runtime_id, SDK $sdk_version)"

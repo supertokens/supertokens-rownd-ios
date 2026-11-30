@@ -42,8 +42,8 @@ def capture(command, timeout):
 
 
 def create_device(runtime, device_type, capturer=capture):
-    # The first call after a service restart relaunches CoreSimulatorService.
-    output = capturer(['xcrun', 'simctl', 'create', 'Rownd CI fallback', device_type, runtime], 45)
+    # The first call after a service restart relaunches CoreSimulatorService and rediscovers runtimes.
+    output = capturer(['xcrun', 'simctl', 'create', 'Rownd CI fallback', device_type, runtime], 120)
     if output is None:
         return None
     try:
