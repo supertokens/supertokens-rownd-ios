@@ -100,7 +100,7 @@ jobs:
         uses: actions/checkout@v4.4.0
         with:
           repository: supertokens/supertokens-rownd-hub
-          ref: 2146e7ad6f67473d7d5aadab2f94cc5373c5ff0b
+          ref: 85b51e5c471addcbb5d5323b1057ede0b17572e6 # v0.0.11
           path: supertokens-rownd-hub
           token: ${{ secrets.ROWND_HUB_REPOSITORY_TOKEN }}
           persist-credentials: false
