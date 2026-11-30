@@ -39,10 +39,15 @@ function start(command: string, args: string[], env = environment, cwd = process
   });
 }
 
-async function run(command: string, args: string[], cwd = process.cwd(), env = environment) {
+async function run(command: string, args: string[], cwd = process.cwd(), env = environment, timeoutMs?: number) {
   const started = Date.now();
   const child = start(command, args, env, cwd);
   activeCommand = child;
+  let timedOut = false;
+  const timer = timeoutMs === undefined ? undefined : setTimeout(() => {
+    timedOut = true;
+    void stopChild(child);
+  }, timeoutMs);
 
   try {
     await new Promise<void>((resolve, reject) => {
@@ -52,10 +57,15 @@ async function run(command: string, args: string[], cwd = process.cwd(), env = e
           resolve();
           return;
         }
+        if (timedOut) {
+          reject(new Error(`${command} ${args.join(' ')} timed out after ${timeoutMs! / 1000}s`));
+          return;
+        }
         reject(new Error(`${command} ${args.join(' ')} exited with code ${code}, signal ${signal}`));
       });
     });
   } finally {
+    clearTimeout(timer);
     console.log(`E2E command duration: ${((Date.now() - started) / 1000).toFixed(1)}s: ${command} ${args.join(' ')}`);
     if (activeCommand === child) {
       activeCommand = undefined;
@@ -101,7 +111,8 @@ async function runBuiltSuite() {
     const phaseSimulator = phase.name === 'safari' ? safariSimulator : simulator;
     const phaseDestination = phaseSimulator.destination;
     if (phase.name === 'ui' || phase.name === 'safari') {
-      await run('xcrun', phaseSimulator.bootArgs);
+      // Usually instant: setup already booted it. A separate Safari destination may cold boot.
+      await run('xcrun', phaseSimulator.bootArgs, process.cwd(), environment, 300_000);
     }
     // Each XCTest also terminates the app and resets native/WebKit state before launch.
     // Drain backend operations and remove fault injection between entire test processes.
@@ -235,8 +246,9 @@ async function main() {
     const simulatorSetupScript = process.env.IOS_E2E_SIMULATOR_SETUP_SCRIPT;
     if (simulatorSetupScript) {
       // A cold simulator boot starves the Docker VM on CI, so boot only after the backend is ready.
+      // The script bounds each simctl call and its fallback; this is a backstop.
       const exported = await prepareSimulator((githubEnv) => run('bash', [simulatorSetupScript], process.cwd(),
-        { ...environment, GITHUB_ENV: githubEnv }));
+        { ...environment, GITHUB_ENV: githubEnv }, 25 * 60_000));
       Object.assign(environment, exported);
       Object.assign(process.env, exported);
       assertResourcesRunning();

@@ -27,12 +27,24 @@ import json, os, sys
 from pathlib import Path
 args = sys.argv[1:]
 fixture = json.loads(Path(os.environ['SIM_FIXTURE']).read_text())
-with open(os.environ['SIM_CALLS'], 'a') as calls:
+calls_path = Path(os.environ['SIM_CALLS'])
+previous = [json.loads(line) for line in calls_path.read_text().splitlines()] if calls_path.exists() else []
+with open(calls_path, 'a') as calls:
     calls.write(json.dumps(args) + '\\n')
+def failing(key, call):
+    return sum(entry == call for entry in previous) < fixture.get(key, 0)
 if args == ['--sdk', 'iphonesimulator', '--show-sdk-version']:
     print('26.0')
 elif args[:3] == ['simctl', 'list', 'runtimes']:
+    if failing('runtime_failures', args):
+        sys.exit(1)
     print(json.dumps({'runtimes': fixture['runtimes']}))
+elif args == ['simctl', 'list', 'devices', '--json']:
+    # Post-boot responsiveness check: every device that reached bootstatus is booted.
+    if failing('listing_failures', args):
+        sys.exit(1)
+    booted = [{'udid': udid, 'state': 'Booted'} for udid in (PRIMARY, fixture['created_udid'])]
+    print(json.dumps({'devices': {'any': booted}}))
 elif args[:3] == ['simctl', 'list', 'devices']:
     print(json.dumps({'devices': fixture['devices']}))
 elif args[:2] == ['simctl', 'bootstatus']:
@@ -44,6 +56,13 @@ elif args[:2] == ['simctl', 'create']:
     sys.exit(fixture.get('create_exit', 0))
 elif args[:2] != ['simctl', 'spawn']:
     raise AssertionError(args)
+'''.replace('PRIMARY', repr(PRIMARY))
+
+# Never signal the real CoreSimulatorService or simulator processes from tests.
+FAKE_KILL = '''#!/usr/bin/env python3
+import json, os, sys
+with open(os.environ['SIM_CALLS'], 'a') as calls:
+    calls.write(json.dumps([os.path.basename(sys.argv[0]), *sys.argv[1:]]) + '\\n')
 '''
 
 
@@ -62,7 +81,8 @@ class ProvisioningTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for name, script in [('xcrun', FAKE_XCRUN), ('xcodebuild', '#!/bin/sh\necho Xcode 26.0.1\n'),
-                                 ('sleep', '#!/bin/sh\nexit 0\n')]:
+                                 ('sleep', '#!/bin/sh\nexit 0\n'),
+                                 ('killall', FAKE_KILL), ('pkill', FAKE_KILL)]:
                 path = root / name
                 path.write_text(script)
                 path.chmod(0o755)
@@ -82,6 +102,7 @@ class ProvisioningTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(f'IOS_SIMULATOR_UDID={PRIMARY}\n', environment)
         self.assertFalse(any(call[1] in ('create', 'shutdown') for call in calls))
+        self.assertFalse(any(call[0] in ('killall', 'pkill') for call in calls))
 
     def test_failed_readiness_uses_newest_supported_alternate_and_exports_new_udid(self):
         result, calls, environment = self.provision(
@@ -96,6 +117,22 @@ class ProvisioningTests(unittest.TestCase):
                           ['simctl', 'bootstatus', FALLBACK, '-b']])
         self.assertIn(f'IOS_SIMULATOR_DESTINATION=platform=iOS Simulator,id={FALLBACK}\n', environment)
         self.assertNotIn(PRIMARY, environment)
+
+    def test_unresponsive_service_after_boot_restarts_it_and_uses_fresh_device(self):
+        result, calls, environment = self.provision(listing_failures=2)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(['killall', '-9', 'com.apple.CoreSimulator.CoreSimulatorService'], calls)
+        self.assertIn(['pkill', '-9', '-f', f'CoreSimulator/Devices/{PRIMARY}/'], calls)
+        self.assertEqual([call[2] for call in calls if call[1] == 'bootstatus'], [PRIMARY, FALLBACK])
+        self.assertIn(f'IOS_SIMULATOR_UDID={FALLBACK}\n', environment)
+
+    def test_hung_runtime_listing_fails_without_restarting_service(self):
+        # A restart would discard the service's in-progress runtime discovery.
+        result, calls, environment = self.provision(runtime_failures=1)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(any(call[0] in ('killall', 'pkill') for call in calls))
+        self.assertFalse(any(call[1] == 'bootstatus' for call in calls))
+        self.assertEqual(environment, '')
 
     def test_versions_are_sorted_numerically_for_fallback(self):
         result, calls, _ = self.provision(runtimes=[runtime('26.0'), runtime('26.10'), runtime('26.2')],
@@ -127,7 +164,7 @@ class ProvisioningTests(unittest.TestCase):
     def test_failures_never_export_an_unready_destination(self):
         for overrides in [
             {'boot_exit': {PRIMARY: 1, FALLBACK: 1}},
-            {'boot_exit': {PRIMARY: 1}, 'shutdown_exit': 1},
+            {'boot_exit': {PRIMARY: 1}, 'listing_failures': 4},
             {'boot_exit': {PRIMARY: 1}, 'create_exit': 1},
             {'boot_exit': {PRIMARY: 1}, 'created_udid': 'invalid'},
         ]:

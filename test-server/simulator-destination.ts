@@ -1,7 +1,5 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
+import { simctl } from './simctl';
 
-const execute = promisify(execFile);
 type Inventory = {
   runtimes: Array<{ identifier: string; version: string; isAvailable: boolean }>;
   devices: Record<string, Array<{ name: string; udid: string; isAvailable: boolean }>>;
@@ -18,8 +16,8 @@ function compareVersions(left: string, right: string) {
 }
 
 export async function resolveSimulatorDestinations(destinations: string[]) {
-  const { stdout } = await execute('xcrun', ['simctl', 'list', '--json'], { timeout: 30_000, maxBuffer: 4 * 1024 * 1024 });
-  const inventory: Inventory = JSON.parse(stdout);
+  // Right after a boot, a loaded CI host has needed 60-90s to answer; a wedged service never does.
+  const inventory: Inventory = JSON.parse(await simctl(['list', '--json'], 120_000));
   return destinations.map((destination) => {
     const fields = new Map(destination.split(',').map((part) => {
       const separator = part.indexOf('=');
