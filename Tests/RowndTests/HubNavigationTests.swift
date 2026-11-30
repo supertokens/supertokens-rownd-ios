@@ -135,6 +135,88 @@ import WebKit
         }
     }
 
+    @Test(arguments: [104, 105, 106])
+    func webKitPolicyBlockIsBlockedByDevicePolicy(code: Int) throws {
+        let failure = try #require(HubWebViewController.hubLoadFailure(
+            error: NSError(domain: "WebKitErrorDomain", code: code),
+            configuredURL: URL(string: "https://hub.example.com")
+        ))
+
+        #expect(failure.kind == .blockedByDevicePolicy)
+    }
+
+    @Test(arguments: [
+        (NSURLErrorDomain, NSURLErrorCannotFindHost),
+        ("WebKitErrorDomain", 102),
+        ("WebKitErrorDomain", 103),
+        (WKError.errorDomain, 105)
+    ])
+    func otherLoadFailuresAreConnectionFailures(domain: String, code: Int) throws {
+        let failure = try #require(HubWebViewController.hubLoadFailure(
+            error: NSError(domain: domain, code: code),
+            configuredURL: URL(string: "https://hub.example.com")
+        ))
+
+        #expect(failure.kind == .connection)
+    }
+
+    @Test @MainActor func blockedFailureHTMLExplainsDevicePolicy() {
+        let html = NoInternetHTML(
+            appConfig: nil,
+            host: "failed.example.com",
+            errorCode: 105,
+            kind: .blockedByDevicePolicy
+        )
+
+        #expect(html.contains("<h1>Sign-in blocked</h1>"))
+        #expect(html.contains("Sign-in was blocked by a content filter or Screen Time setting on this device."))
+        #expect(html.contains("Check Screen Time, device management profiles, or filtering apps, then try again"))
+        #expect(html.contains("Try again"))
+        #expect(html.contains("<span class=\"diagnostic-value\">failed.example.com</span>"))
+        #expect(html.contains("<span class=\"diagnostic-value\">105</span>"))
+        #expect(!html.contains("Connection failed"))
+        #expect(!html.contains("On a VPN"))
+        #expect(!html.contains("<div class=\"wifi"))
+    }
+
+    @Test @MainActor func blockedNavigationFailureEmitsEventAndRendersBlockedScreen() throws {
+        try withSynchronousGlobalTestLock {
+            let originalContext = Context.currentContext
+            _ = Context(createStore())
+            defer {
+                RowndEventEmitter.resetForTests()
+                Context.currentContext = originalContext
+            }
+
+            RowndEventEmitter.resetForTests()
+            Context.currentContext.eventListeners.removeAll()
+            let eventHandler = HubNavigationEventHandler()
+            Rownd.addEventHandler(eventHandler)
+
+            let controller = HubWebViewController()
+            let webView = HubWebViewSpy()
+            controller.setUrl(url: URL(string: "https://configured.example.com/mobile_app")!)
+            let error = NSError(
+                domain: "WebKitErrorDomain",
+                code: 105,
+                userInfo: [
+                    NSURLErrorFailingURLStringErrorKey: "https://failed.example.com/private?token=secret"
+                ]
+            )
+
+            controller.handleProvisionalNavigationFailure(error, in: webView)
+
+            let event = try #require(eventHandler.events.first)
+            #expect(eventHandler.events.map(\.event) == [.hubLoadFailed])
+            #expect(event.data?["host"]??.value as? String == "failed.example.com")
+            #expect(event.data?["error_domain"]??.value as? String == "WebKitErrorDomain")
+            #expect(event.data?["error_code"]??.value as? Int == 105)
+            #expect(event.data?.count == 3)
+            #expect(webView.loadedHTML?.contains("Sign-in blocked") == true)
+            #expect(webView.loadedHTML?.contains("Connection failed") == false)
+        }
+    }
+
     @Test @MainActor func initialURLLoadsExactlyOnceWhenViewLoads() throws {
         let controller = HubWebViewController()
         let webView = HubWebViewSpy()

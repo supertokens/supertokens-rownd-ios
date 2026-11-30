@@ -487,6 +487,8 @@ Here's a list of events that the Rownd SDK emits and the corresponding data that
         }
         ```
 
+        <p>An <code>error_domain</code> of <code>WebKitErrorDomain</code> with an <code>error_code</code> of 104–106 means a content blocker, content filter, or Screen Time restriction on the device blocked the load.</p>
+
         </td>
     </tr>
 
