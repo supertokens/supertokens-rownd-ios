@@ -10,7 +10,7 @@ on:
       plugin_version:
         description: Published @supertokens-plugins/rownd-nodejs version
         required: true
-        default: 0.6.13
+        default: 2.2.0
         type: string
       core_image:
         description: SuperTokens Core container image, including tag or digest
