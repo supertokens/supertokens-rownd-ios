@@ -34,7 +34,9 @@ jobs:
       E2E_CORE_IMAGE: ${{ inputs.core_image }}
       IOS_E2E_BACKEND_STARTUP_TIMEOUT_MS: '600000'
       # Image downloads have a separate prefetch budget; this bounds container readiness.
-      IOS_E2E_CONTAINER_STARTUP_TIMEOUT_MS: '180000'
+      # Core has needed over 180s on the 4-CPU Intel runner when the host was under load.
+      IOS_E2E_CONTAINER_STARTUP_TIMEOUT_MS: '300000'
+      IOS_E2E_SIMULATOR_SETUP_SCRIPT: .github/scripts/setup-ios-simulator.sh
       DEBUG: testcontainers,testcontainers:pull
 
     steps:
@@ -85,10 +87,6 @@ jobs:
       - name: Resolve Swift dependencies
         timeout-minutes: 10
         uses: ./.github/actions/cache-swift
-
-      - name: Prepare iOS simulator
-        timeout-minutes: 10
-        run: bash .github/scripts/setup-ios-simulator.sh
 
       - name: Run stale-authentication ordering and Safari handoff tests
         env:
