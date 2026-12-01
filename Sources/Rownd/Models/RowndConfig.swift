@@ -96,7 +96,8 @@ public struct RowndConfig: Encodable {
              postSignInRedirect,
              googleClientId,
              customizations,
-             supertokens
+             supertokens,
+             linkCapabilities
     }
 
     private struct HubSuperTokensConfig: Encodable {
@@ -133,6 +134,7 @@ public struct RowndConfig: Encodable {
             ),
             forKey: .supertokens
         )
+        try container.encode(SmartLinks.linkCapabilities, forKey: .linkCapabilities)
     }
 
     func toJson() -> String {

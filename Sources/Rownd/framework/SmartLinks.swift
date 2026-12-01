@@ -15,6 +15,10 @@ public protocol RowndDeepLinkHandlerDelegate {
 }
 
 class SmartLinks {
+    /// Advertised to the Hub (and through it the backend plugin) so it only sends magic-link
+    /// formats this SDK can rebuild. `compact`: links without app config, see `injectingCompactLinkConfig`.
+    static let linkCapabilities = ["compact"]
+
     static func canHandleSmartLink(url: URL?) -> Bool {
         guard let url else { return false }
         return hubUrl(for: url) != nil
@@ -122,7 +126,59 @@ class SmartLinks {
         // Decoding would turn escaped `&`, `=` and `+` inside values (e.g. a redirect path) into separators.
         components.percentEncodedQuery = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedQuery
         components.fragment = url.fragment
-        return components.url
+        return injectingCompactLinkConfig(into: components).url
+    }
+
+    /// Compact magic links omit the app's identity, which the Hub can only resolve from per-app hosts.
+    /// Links rebuilt on `baseUrl` (usually the shared Hub host) must carry it explicitly.
+    /// The `config` param is used because Hub alias expansion stops when `appKey`/`apiDomain` are present.
+    private static func injectingCompactLinkConfig(into components: URLComponents) -> URLComponents {
+        let names = Set((components.queryItems ?? []).map(\.name))
+        guard components.path == "/account/login",
+              names.contains("preAuthSessionId"),
+              names.isDisjoint(with: ["appKey", "apiDomain", "config"]),
+              let config = compactLinkConfig() else {
+            return components
+        }
+
+        var injected = components
+        injected.percentEncodedQuery = [components.percentEncodedQuery, "config=\(config)"]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+            .joined(separator: "&")
+        return injected
+    }
+
+    /// Percent-encoded standard base64, decoded by the Hub with `searchParams.get` then `atob`.
+    /// The JSON shape and key order are shared with the other native SDKs.
+    static func compactLinkConfig() -> String? {
+        let appKey = Rownd.config.appKey
+        guard !appKey.isEmpty,
+              let supertokens = try? Rownd.config.requireSuperTokensConfig(),
+              !supertokens.apiDomain.isEmpty,
+              let appKeyJson = jsonFragment(appKey),
+              let apiDomainJson = jsonFragment(supertokens.apiDomain),
+              let apiBasePathJson = jsonFragment(supertokens.apiBasePath),
+              let capabilitiesJson = jsonFragment(linkCapabilities) else {
+            return nil
+        }
+
+        let json = #"{"appKey":\#(appKeyJson),"supertokens":{"appInfo":{"apiDomain":\#(apiDomainJson),"#
+            + #""apiBasePath":\#(apiBasePathJson)}},"displayContext":"mobile_app","linkCapabilities":\#(capabilitiesJson)}"#
+        return Data(json.utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "%2B")
+            .replacingOccurrences(of: "/", with: "%2F")
+            .replacingOccurrences(of: "=", with: "%3D")
+    }
+
+    private static func jsonFragment(_ value: Any) -> String? {
+        guard let data = try? JSONSerialization.data(
+            withJSONObject: value,
+            options: [.fragmentsAllowed, .withoutEscapingSlashes]
+        ) else {
+            return nil
+        }
+        return String(data: data, encoding: .utf8)
     }
 
     private static func matchesSignInLinkPattern(_ host: String) -> Bool {
