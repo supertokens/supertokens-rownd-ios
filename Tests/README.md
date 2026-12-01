@@ -50,7 +50,15 @@ IOS_E2E_SAFARI_DESTINATION='platform=iOS Simulator,id=<simulator-uuid>' \
   IOS_E2E_ONLY_UI=1 IOS_E2E_UI_SCRIPT=test:e2e:safari-handoff npm run test:e2e
 ```
 
-The `test:e2e:local-plugin` and `test:e2e:safari-handoff:local-plugin` commands additionally require a plugin checkout at `../../../supertokens-plugins/packages/rownd-nodejs` with its dependencies installed.
+The `test:e2e:local-plugin` and `test:e2e:safari-handoff:local-plugin` commands additionally require a plugin checkout at `../../../supertokens-plugins/packages/rownd-nodejs` with its dependencies installed. Set `IOS_LOCAL_PLUGIN_PACKAGE` to use a different `packages/rownd-nodejs` path.
+
+Set `IOS_E2E_COMPACT_MAGIC_LINKS=1` to enable the plugin's `compactMagicLinks` option in the harness. The custom-scheme magic-link UI test then asserts that the captured link is compact (no `appKey`, `apiDomain` or `config`), so a successful sign-in shows that the SDK added the app config. Plugins that only compact links for clients that support it also need a Hub that forwards the SDK's link capabilities.
+
+```sh
+IOS_LOCAL_HUB_REPO=/path/to/supertokens-rownd-hub \
+  IOS_LOCAL_PLUGIN_PACKAGE=/path/to/supertokens-plugins/packages/rownd-nodejs \
+  IOS_E2E_COMPACT_MAGIC_LINKS=1 npm run test:e2e:local-plugin
+```
 
 The test opens the generated verification link in Safari, confirms the browser-to-app handoff, and verifies replacement-session adoption and the persisted email. The normal suite also verifies custom-scheme delivery with XCTest system dispatch. The Android browser test similarly verifies Chrome-to-app dispatch separately from native verification and replacement-session adoption.
 

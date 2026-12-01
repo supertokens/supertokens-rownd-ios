@@ -78,6 +78,11 @@ final class RowndRealHubAuthenticationUITests: XCTestCase {
         try startEmailSignIn(email, in: app)
         let capture = try await waitForPasswordlessCapture(email: email)
         let capturedLink = try XCTUnwrap(capture["urlWithLinkCode"] as? String)
+        if capture["compactMagicLinks"] as? Bool == true {
+            // Signing in below then proves the SDK supplied the app config the compact link omits.
+            let names = Set(try XCTUnwrap(URLComponents(string: capturedLink)).queryItems?.map(\.name) ?? [])
+            XCTAssertTrue(names.isDisjoint(with: ["appKey", "apiDomain", "config"]), capturedLink)
+        }
         let deepLink = try customSchemeURL(from: capturedLink)
         let webView = app.webViews.firstMatch
 
