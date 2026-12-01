@@ -59,6 +59,18 @@ import Testing
         }
     }
 
+    @Test func escapedQueryValuesAreCopiedVerbatim() async throws {
+        try await withSmartLinksTestConfig {
+            let query = "preAuthSessionId=pre-auth&appKey=app_link&redirectToPath=%2Fdone%3Fa%3D1%26b%3D2%2Bc"
+
+            #expect(SmartLinks.handleSmartLink(url: URL(string: "rownd-smart-links-tests://account/login?\(query)#link-code")))
+
+            #expect(Rownd.config.pendingHubDeepLinkUrl?.absoluteString ==
+                "https://hub.smart-links.test/account/login?\(query)#link-code"
+            )
+        }
+    }
+
     @Test func sameLinkCanBeRetried() async throws {
         try await withSmartLinksTestConfig {
             let sourceUrl = try #require(URL(string:

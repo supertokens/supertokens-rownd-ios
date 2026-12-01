@@ -119,7 +119,8 @@ class SmartLinks {
         }
 
         components.path = hubPath
-        components.query = URLComponents(url: url, resolvingAgainstBaseURL: false)?.query
+        // Decoding would turn escaped `&`, `=` and `+` inside values (e.g. a redirect path) into separators.
+        components.percentEncodedQuery = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedQuery
         components.fragment = url.fragment
         return components.url
     }
