@@ -413,6 +413,77 @@ import Testing
         }
     }
 
+    @Test(arguments: [SignInFailureFixture.disconnectedMethod] + SignInFailureFixture.generic)
+    func signinupFailurePassesErrorKindOnlyForDisconnectedMethod(_ failure: SignInFailureFixture) async throws {
+        let options = try await hubOptions(afterAppleFailure: failure, superseded: false)
+        var expected = ["login_step": "error", "sign_in_type": "apple"]
+        if failure == .disconnectedMethod { expected["error_kind"] = "disconnected-method" }
+        #expect(options == expected)
+    }
+
+    @Test func supersededDisconnectedMethodRefusalDoesNotReplaceNewerHubRequest() async throws {
+        let options = try await hubOptions(afterAppleFailure: .disconnectedMethod, superseded: true)
+        #expect(options == ["login_step": "completing"])
+    }
+
+    private func hubOptions(
+        afterAppleFailure failure: SignInFailureFixture,
+        superseded: Bool
+    ) async throws -> [String: String] {
+        try await withGlobalTestLock {
+            let recorder = AppleSignInStepRecorder()
+            let originalDisplayHubHandler = Rownd.displayHubHandler
+            let (store, originalAppConfig) = await MainActor.run {
+                let store = Context.currentContext.store
+                return (store, store.state.appConfig)
+            }
+            defer { Rownd.displayHubHandler = originalDisplayHubHandler }
+            Rownd.displayHubHandler = { _, options in
+                guard let json = try? options?.asJsonString() else { return }
+                recorder.append(json)
+            }
+            await MainActor.run {
+                store.dispatch(SetAppConfig(payload: Self.appConfig(iosClientType: "native-apple-client")))
+            }
+
+            let coordinator = TestAppleSignUpCoordinator(Rownd.getInstance())
+            coordinator.emitEvent = { _ in }
+            coordinator.signInWithApple = { _, _, _ in
+                if superseded {
+                    await MainActor.run {
+                        Rownd.requestSignInForNativeCompletion(
+                            jsFnOptions: RowndSignInJsOptions(loginStep: .completing),
+                            requestID: UUID()
+                        )
+                    }
+                }
+                throw failure.error
+            }
+
+            let requestID = UUID()
+            await MainActor.run {
+                Rownd.requestSignInForNativeCompletion(
+                    jsFnOptions: RowndSignInJsOptions(loginStep: .completing),
+                    requestID: requestID
+                )
+            }
+            await coordinator.completeSignIn(
+                authorizationCode: "apple-auth-code",
+                fullName: nil,
+                email: nil,
+                intent: nil,
+                hubRequestID: requestID
+            )
+            await MainActor.run {
+                store.dispatch(SetAppConfig(payload: originalAppConfig))
+            }
+
+            #expect(recorder.steps.count == 2)
+            let json = try #require(recorder.steps.last)
+            return try JSONDecoder().decode([String: String].self, from: Data(json.utf8))
+        }
+    }
+
     @Test func appleEnrichmentUsesOnlyOperationScopedData() throws {
         let legacyKey = "userAppleSignInData"
         UserDefaults.standard.set(

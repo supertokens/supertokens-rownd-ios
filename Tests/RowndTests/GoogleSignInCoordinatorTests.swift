@@ -46,6 +46,58 @@ import Testing
         }
     }
 
+    @Test func disconnectedMethodRefusalPassesErrorKindToHub() async throws {
+        try await withGoogleSignInHarness { coordinator, recorder in
+            GoogleSigninupURLProtocol.responseBody = Data(#"{"status":"SIGN_IN_UP_NOT_ALLOWED","reason":"SIGN_IN_METHOD_DISCONNECTED"}"#.utf8)
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [GoogleSigninupURLProtocol.self]
+            let client = SuperTokensThirdPartySignInClient(
+                apiDomain: "https://auth.example.com",
+                apiBasePath: "/auth",
+                session: URLSession(configuration: configuration)
+            )
+            coordinator.signInWithGoogle = { try await client.signInWithGoogle(idToken: $0, context: $1) }
+
+            let attemptID = await coordinator.beginAttempt(emitsSignInStarted: false)
+            await coordinator.completeSignIn(idToken: "google-id-token", intent: nil, attemptID: attemptID)
+
+            let options = try recorder.lastHubOptions()
+            #expect(options == [
+                "login_step": "error", "sign_in_type": "google", "error_kind": "disconnected-method"
+            ])
+            #expect(recorder.events.map(\.event) == [.signInFailed])
+            #expect(recorder.events.first?.data?["reason"]??.value as? String == "SIGN_IN_UP_NOT_ALLOWED")
+            #expect(recorder.events.first?.data?["message"]??.value as? String == "SIGN_IN_METHOD_DISCONNECTED")
+        }
+    }
+
+    @Test(arguments: SignInFailureFixture.generic)
+    func otherFailuresKeepGenericHubError(_ failure: SignInFailureFixture) async throws {
+        try await withGoogleSignInHarness { coordinator, recorder in
+            coordinator.signInWithGoogle = { _, _ in throw failure.error }
+
+            let attemptID = await coordinator.beginAttempt(emitsSignInStarted: false)
+            await coordinator.completeSignIn(idToken: "google-id-token", intent: nil, attemptID: attemptID)
+            let options = try recorder.lastHubOptions()
+            #expect(options == ["login_step": "error", "sign_in_type": "google"])
+
+            let webViewAttemptID = await coordinator.beginAttempt(emitsSignInStarted: false)
+            await coordinator.completeSignIn(idToken: "google-id-token", webViewId: "web-view", attemptID: webViewAttemptID)
+            #expect(recorder.webViewScripts.last == "window.rownd.requestSignIn({ 'login_step': 'error', 'sign_in_type': 'google' });")
+        }
+    }
+
+    @Test func disconnectedMethodRefusalPassesErrorKindToCustomerWebView() async throws {
+        try await withGoogleSignInHarness { coordinator, recorder in
+            coordinator.signInWithGoogle = { _, _ in throw SignInFailureFixture.disconnectedMethod.error }
+
+            let attemptID = await coordinator.beginAttempt(emitsSignInStarted: false)
+            await coordinator.completeSignIn(idToken: "google-id-token", webViewId: "web-view", attemptID: attemptID)
+
+            #expect(recorder.webViewScripts.last == "window.rownd.requestSignIn({ 'login_step': 'error', 'sign_in_type': 'google', 'error_kind': 'disconnected-method' });")
+        }
+    }
+
     @Test func okSigninupWithoutSessionFailsInsteadOfCompleting() async throws {
         try await withGoogleSignInHarness { coordinator, recorder in
             coordinator.syncAuthState = { true }
@@ -194,7 +246,7 @@ import Testing
             coordinator.signInWithGoogle = { _, _ in
                 await signinupStarted.open()
                 await releaseSigninup.wait()
-                throw Self.refusal
+                throw SignInFailureFixture.disconnectedMethod.error
             }
 
             let attemptID = await coordinator.beginAttempt(emitsSignInStarted: false)
@@ -226,7 +278,7 @@ import Testing
             coordinator.signInWithGoogle = { _, _ in
                 await signinupStarted.open()
                 await releaseSigninup.wait()
-                throw Self.refusal
+                throw SignInFailureFixture.disconnectedMethod.error
             }
 
             let staleAttemptID = await coordinator.beginAttempt(emitsSignInStarted: false)
@@ -436,6 +488,7 @@ private final class EntryPointRecordingGoogleCoordinator: GoogleSignInCoordinato
 private final class GoogleSignInRecorder: @unchecked Sendable {
     private let lock = NSLock()
     private var recordedHubSteps: [String] = []
+    private var recordedHubOptions: [Encodable?] = []
     private var recordedEvents: [RowndEvent] = []
     private var recordedSignInActionDispatches = 0
     private var recordedWebViewScripts: [String] = []
@@ -466,7 +519,15 @@ private final class GoogleSignInRecorder: @unchecked Sendable {
 
     func recordHubStep(_ page: HubPageSelector, _ options: Encodable?) {
         let step = (options as? RowndSignInJsOptions)?.loginStep?.rawValue ?? "sign-in"
-        lock.withLock { recordedHubSteps.append(step) }
+        lock.withLock {
+            recordedHubSteps.append(step)
+            recordedHubOptions.append(options)
+        }
+    }
+
+    func lastHubOptions() throws -> [String: String] {
+        let options = try #require(lock.withLock { recordedHubOptions.last } ?? nil)
+        return try JSONDecoder().decode([String: String].self, from: Data(options.asJsonString().utf8))
     }
 
     func recordEvent(_ event: RowndEvent) {

@@ -333,7 +333,11 @@ class GoogleSignInCoordinator: NSObject {
     @MainActor private func failSignIn(_ error: Error, attemptID: Attempt, hubRequestID: UUID? = nil) {
         logger.error("Google sign-in failed. Error: \(String(describing: error))")
         guard isCurrentAttempt(attemptID) else { return }
-        let errorOptions = RowndSignInJsOptions(loginStep: .error, signInType: .google)
+        let errorOptions = RowndSignInJsOptions(
+            loginStep: .error,
+            signInType: .google,
+            errorKind: RowndSignInErrorKind(error)
+        )
         if let hubRequestID {
             Rownd.updateSignInForNativeCompletion(jsFnOptions: errorOptions, requestID: hubRequestID)
         } else {
@@ -345,7 +349,8 @@ class GoogleSignInCoordinator: NSObject {
     @MainActor private func failSignIn(_ error: Error, attemptID: Attempt, webViewId: String) {
         logger.error("Google sign-in failed. Error: \(String(describing: error))")
         guard isCurrentAttempt(attemptID) else { return }
-        evaluateCustomerWebViewJavaScript(webViewId, "window.rownd.requestSignIn({ 'login_step': 'error', 'sign_in_type': 'google' });")
+        let errorKind = RowndSignInErrorKind(error).map { ", 'error_kind': '\($0.rawValue)'" } ?? ""
+        evaluateCustomerWebViewJavaScript(webViewId, "window.rownd.requestSignIn({ 'login_step': 'error', 'sign_in_type': 'google'\(errorKind) });")
         emitEvent(.signInFailed(method: .google, error: error))
     }
 
