@@ -220,6 +220,49 @@ struct MyView_Previews: PreviewProvider {
 }
 ```
 
+#### Responding to sign-out
+
+The SDK can sign the user out without your app calling `Rownd.signOut()`, for example after the user disconnects a sign-in method from their profile. Choose your root view from the auth state, not only from your own log-out button:
+
+```swift
+import SwiftUI
+import Rownd
+
+struct RootView: View {
+    @StateObject private var authState = Rownd.getInstance().state().subscribe { $0.auth }
+
+    var body: some View {
+        if authState.current.isAuthenticated {
+            Text("Signed in")
+        } else {
+            Button("Sign in") { Rownd.requestSignIn() }
+        }
+    }
+}
+```
+
+Outside of SwiftUI, handle the `.signOut` [event](#events):
+
+```swift
+import Rownd
+
+class SignOutHandler: RowndEventHandlerDelegate {
+    private let showLoggedOutScreen: () -> Void
+
+    init(showLoggedOutScreen: @escaping () -> Void) {
+        self.showLoggedOutScreen = showLoggedOutScreen
+    }
+
+    func handleRowndEvent(_ event: RowndEvent) {
+        if event.event == .signOut {
+            showLoggedOutScreen()
+        }
+    }
+}
+```
+
+Register it once at startup with `Rownd.addEventHandler(SignOutHandler { /* show your logged-out screen */ })`.
+
 #### Example usage outside of SwiftUI
 
 ```swift
@@ -472,6 +515,12 @@ Here's a list of events that the Rownd SDK emits and the corresponding data that
         <p>For native Google and Apple sign-in, a SuperTokens refusal such as <code>SIGN_IN_UP_NOT_ALLOWED</code> sets <code>reason</code> to the server's <code>status</code> and <code>message</code> to the server's <code>reason</code>, both unchanged. Other native failures omit <code>reason</code> and describe the error in <code>message</code>.</p>
 
         </td>
+    </tr>
+
+    <tr>
+        <td>User signed out</td>
+        <td>`.signOut`</td>
+        <td>None. Also emitted when the SDK signs the user out itself.</td>
     </tr>
 
     <tr>
