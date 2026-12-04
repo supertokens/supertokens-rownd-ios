@@ -153,19 +153,30 @@ class SmartLinks {
     /// The JSON shape and key order are shared with the other native SDKs.
     static func compactLinkConfig() -> String? {
         let appKey = Rownd.config.appKey
-        guard !appKey.isEmpty,
-              let supertokens = try? Rownd.config.requireSuperTokensConfig(),
-              !supertokens.apiDomain.isEmpty,
-              let appKeyJson = jsonFragment(appKey),
-              let apiDomainJson = jsonFragment(supertokens.apiDomain),
-              let apiBasePathJson = jsonFragment(supertokens.apiBasePath),
+        guard let supertokens = try? Rownd.config.requireSuperTokensConfig(),
+              supertokens.supportsCompactLinks else {
+            return nil
+        }
+
+        let apiBasePath = supertokens.apiBasePath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let apiDomainJson = jsonFragment(supertokens.hubApiDomain),
+              let apiBasePathJson = jsonFragment(apiBasePath.isEmpty ? "/auth" : apiBasePath),
               let capabilitiesJson = jsonFragment(linkCapabilities) else {
             return nil
         }
 
-        let json = #"{"appKey":\#(appKeyJson),"supertokens":{"appInfo":{"apiDomain":\#(apiDomainJson),"#
+        var json = "{"
+        if !appKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            guard let appKeyJson = jsonFragment(appKey) else { return nil }
+            json += #""appKey":\#(appKeyJson),"#
+        }
+        json += #""supertokens":{"appInfo":{"apiDomain":\#(apiDomainJson),"#
             + #""apiBasePath":\#(apiBasePathJson)}},"displayContext":"mobile_app","linkCapabilities":\#(capabilitiesJson)}"#
-        return Data(json.utf8).base64EncodedString()
+        return percentEncodeBase64(Data(json.utf8).base64EncodedString())
+    }
+
+    static func percentEncodeBase64(_ base64: String) -> String {
+        base64
             .replacingOccurrences(of: "+", with: "%2B")
             .replacingOccurrences(of: "/", with: "%2F")
             .replacingOccurrences(of: "=", with: "%3D")

@@ -41,14 +41,16 @@ public class HubViewController: UIViewController, HubViewProtocol, BottomSheetHo
         base64EncodedConfig: String,
         signInHash: String?
     ) -> URLComponents? {
-        var hubLoaderUrl = URLComponents(string: "\(baseUrl)/mobile_app")
-        hubLoaderUrl?.queryItems = [
-            URLQueryItem(name: "config", value: base64EncodedConfig),
+        guard var hubLoaderUrl = URLComponents(string: "\(baseUrl)/mobile_app") else { return nil }
+        hubLoaderUrl.queryItems = [
             URLQueryItem(name: "sign_in", value: signInHash ?? ""),
             URLQueryItem(name: "appKey", value: config.appKey),
-            URLQueryItem(name: "apiDomain", value: config.supertokens.apiDomain),
+            URLQueryItem(name: "apiDomain", value: config.supertokens.hubApiDomain),
             URLQueryItem(name: "apiBasePath", value: config.supertokens.apiBasePath)
         ] + (config.appVariantId.map { [URLQueryItem(name: "appVariantId", value: $0)] } ?? [])
+
+        let encodedConfig = URLQueryItem(name: "config", value: SmartLinks.percentEncodeBase64(base64EncodedConfig))
+        hubLoaderUrl.percentEncodedQueryItems = [encodedConfig] + (hubLoaderUrl.percentEncodedQueryItems ?? [])
 
         return hubLoaderUrl
     }

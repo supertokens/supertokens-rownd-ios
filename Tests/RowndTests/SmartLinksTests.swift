@@ -130,18 +130,70 @@ import Testing
         }
     }
 
-    @Test func compactSignInLinkIsOnlyRebasedWithoutAnAppKey() async throws {
+    @Test(arguments: ["", " \t\n"])
+    func compactSignInLinkInjectsConfigWithoutAnAppKey(appKey: String) async throws {
         try await withSmartLinksTestConfig {
-            Rownd.config.appKey = ""
+            Rownd.config.appKey = appKey
+            Rownd.config.supertokens.apiDomain = " https://api.smart-links.test \n"
+            Rownd.config.supertokens.apiBasePath = " "
 
             #expect(SmartLinks.handleSmartLink(url: URL(string:
                 "rownd-smart-links-tests://account/login?preAuthSessionId=pre-auth#link-code"
             )))
 
-            #expect(Rownd.config.pendingHubDeepLinkUrl?.absoluteString ==
-                "https://hub.smart-links.test/account/login?preAuthSessionId=pre-auth#link-code"
-            )
+            let mappedUrl = try #require(Rownd.config.pendingHubDeepLinkUrl)
+            let expectedJson = #"{"supertokens":{"appInfo":{"apiDomain":"https://api.smart-links.test","#
+                + #""apiBasePath":"/auth"}},"displayContext":"mobile_app","linkCapabilities":["compact"]}"#
+            #expect(try hubDecodedConfig(mappedUrl) == expectedJson)
         }
+    }
+
+    @Test(arguments: ["", " \t\n", " https://api.smart-links.test \n"], ["", "app_smart_links"])
+    func bootstrapAdvertisesCompactLinksExactlyWhenItCanInjectConfig(apiDomain: String, appKey: String) async throws {
+        try await withSmartLinksTestConfig {
+            Rownd.config.supertokens.apiDomain = apiDomain
+            Rownd.config.apiUrl = "https://legacy.smart-links.test"
+            Rownd.config.appKey = appKey
+
+            #expect(SmartLinks.handleSmartLink(url: URL(string:
+                "rownd-smart-links-tests://account/login?preAuthSessionId=pre-auth#link-code"
+            )))
+
+            let mappedUrl = try #require(Rownd.config.pendingHubDeepLinkUrl)
+            let bootstrap = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(Rownd.config)) as? [String: Any])
+            if !apiDomain.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                #expect(bootstrap["linkCapabilities"] as? [String] == ["compact"])
+                #expect(rawQueryValue("config", in: mappedUrl) != nil)
+            } else {
+                #expect(bootstrap["linkCapabilities"] == nil)
+                #expect(mappedUrl.absoluteString ==
+                    "https://hub.smart-links.test/account/login?preAuthSessionId=pre-auth#link-code"
+                )
+            }
+        }
+    }
+
+    @Test @MainActor func bootstrapUrlPercentEncodesBase64ForTheHubDecoder() throws {
+        var config = RowndConfig()
+        config.appKey = "??~~??~~??~~"
+        config.supertokens = RowndSuperTokensConfig(
+            appName: "Smart Links",
+            apiDomain: "https://api.smart-links.test"
+        )
+        let json = config.toJson()
+        let base64 = Data(json.utf8).base64EncodedString()
+        try #require(base64.contains("+") && base64.contains("/"))
+        let url = try #require(HubViewController.buildHubLoaderUrl(
+            baseUrl: config.baseUrl,
+            config: config,
+            base64EncodedConfig: base64,
+            signInHash: nil
+        )?.url)
+
+        let rawConfig = try #require(rawQueryValue("config", in: url))
+        #expect(rawConfig.contains("%2B") && rawConfig.contains("%2F"))
+        #expect(!rawConfig.contains("+") && !rawConfig.contains("/") && !rawConfig.contains("="))
+        #expect(try hubDecodedConfig(url) == json)
     }
 
     @Test func compactSignInLinksFromUntrustedHostsAreStillRejected() async throws {
@@ -213,10 +265,11 @@ private func rawQueryValue(_ name: String, in url: URL) -> String? {
         .first { $0.name == name }?.value
 }
 
-/// Mirrors the Hub: `URLSearchParams.get` (where `+` means space), then `atob`.
 private func hubDecodedConfig(_ url: URL) throws -> String {
     let raw = try #require(rawQueryValue("config", in: url))
+    // URLSearchParams treats a raw `+` as a space before percent-decoding.
     let value = try #require(raw.replacingOccurrences(of: "+", with: " ").removingPercentEncoding)
-    let data = try #require(Data(base64Encoded: value))
+    // Like atob, ignore ASCII whitespace, not other invalid Base64 characters.
+    let data = try #require(Data(base64Encoded: value.filter { !" \t\n\u{000C}\r".contains($0) }))
     return try #require(String(data: data, encoding: .utf8))
 }

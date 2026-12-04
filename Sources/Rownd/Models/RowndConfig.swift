@@ -14,6 +14,14 @@ public struct RowndSuperTokensConfig: Encodable, Hashable {
     public var keychainAccessGroup: String?
     public var clearSessionOnNewInstallation: Bool
 
+    var hubApiDomain: String {
+        apiDomain.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var supportsCompactLinks: Bool {
+        !hubApiDomain.isEmpty
+    }
+
     public init(
         appName: String,
         apiDomain: String,
@@ -128,13 +136,15 @@ public struct RowndConfig: Encodable {
         try container.encode(
             HubSuperTokensConfig(
                 appInfo: HubSuperTokensAppInfo(
-                    apiDomain: supertokens.apiDomain,
+                    apiDomain: supertokens.hubApiDomain,
                     apiBasePath: supertokens.apiBasePath
                 )
             ),
             forKey: .supertokens
         )
-        try container.encode(SmartLinks.linkCapabilities, forKey: .linkCapabilities)
+        if supertokens.supportsCompactLinks {
+            try container.encode(SmartLinks.linkCapabilities, forKey: .linkCapabilities)
+        }
     }
 
     func toJson() -> String {
