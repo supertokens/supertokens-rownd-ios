@@ -27,7 +27,7 @@ elif [[ "$lookup" != *"(HTTP 404)"* ]]; then
 fi
 
 notes="$(git show "$commit:CHANGELOG.md" | awk -v version="$version" '
-  /^## / {
+  /^##? / {
     if (found) finished = 1
     found = ($2 == version || $2 == "<small>" version || index($2, "[" version "](") == 1)
     next
