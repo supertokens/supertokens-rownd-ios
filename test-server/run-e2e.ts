@@ -19,6 +19,7 @@ const environment: NodeJS.ProcessEnv = {
   IOS_HARNESS_PORT: String(harnessPort),
   IOS_HUB_BASE_URL: hubUrl,
   IOS_HUB_HEALTH_URL: hubHealthUrl,
+  IOS_EMAIL_CHANGE_MAX_AGE: process.env.IOS_EMAIL_CHANGE_MAX_AGE ?? '5',
   TEST_BACKEND_URL: apiUrl,
 };
 

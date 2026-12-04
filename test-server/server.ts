@@ -10,6 +10,7 @@ import EmailVerification from 'supertokens-node/recipe/emailverification';
 import Multitenancy from 'supertokens-node/recipe/multitenancy';
 import { SerialTaskQueue } from './serial-task-queue';
 import { PendingOperations } from './pending-operations';
+import { defaultEmailChangeMaxAgeSeconds, parseEmailChangeMaxAge } from './email-change-age';
 import { observeRequestDiagnostics, requestDiagnostics, snapshotPendingRequests } from './request-diagnostics';
 import Passwordless from 'supertokens-node/recipe/passwordless';
 import Session from 'supertokens-node/recipe/session';
@@ -550,6 +551,10 @@ export async function startIntegrationHarness(): Promise<IntegrationHarness> {
 }
 
 async function createIntegrationHarness(): Promise<IntegrationHarness> {
+  const agedEmailChangeMaxAge = parseEmailChangeMaxAge(process.env.IOS_EMAIL_CHANGE_MAX_AGE);
+  // Only scenarios that request reauthentication use the short window; the rest still enforce freshness.
+  const normalEmailChangeMaxAge = agedEmailChangeMaxAge === null ? null : defaultEmailChangeMaxAgeSeconds;
+  let emailChangeMaxAge = normalEmailChangeMaxAge;
   const startupStarted = Date.now();
   const readinessTimeoutMs = containerStartupTimeoutMs();
   const logStage = (stage: string) => console.log(`[iOS harness +${((Date.now() - startupStarted) / 1000).toFixed(1)}s] ${stage}`);
@@ -747,7 +752,8 @@ async function createIntegrationHarness(): Promise<IntegrationHarness> {
     experimental: {
       plugins: [
         RowndMigrationPlugin.init({
-          emailChange: { maxSessionAgeSeconds: process.env.IOS_EMAIL_CHANGE_MAX_AGE === 'null' ? null : 600 },
+          emailChange: { maxSessionAgeSeconds: normalEmailChangeMaxAge },
+          resolveConfig: () => ({ emailChange: { maxSessionAgeSeconds: emailChangeMaxAge } }),
           compactMagicLinks: compactMagicLinksEnabled,
           rowndAppKey: appKey,
           rowndAppSecret: 'rownd-e2e-secret-rownd-e2e-secret',
@@ -1219,11 +1225,15 @@ async function createIntegrationHarness(): Promise<IntegrationHarness> {
     res.json({ status: 'OK' });
   });
 
-  app.post('/reset', async (_req, res) => {
+  app.post('/reset', async (req, res) => {
     await drainProfileOperations();
     // A disconnected fixture request still has to restore Core's tenant configuration.
-    await sessionFixtureQueue.run(resetCounters);
-    res.json({ status: 'OK' });
+    const maxSessionAgeSeconds = await sessionFixtureQueue.run(() => {
+      resetCounters();
+      emailChangeMaxAge = req.body?.agedEmailChange === true ? agedEmailChangeMaxAge : normalEmailChangeMaxAge;
+      return emailChangeMaxAge;
+    });
+    res.json({ status: 'OK', emailChange: { maxSessionAgeSeconds } });
   });
 
   app.get('/counters', (_req, res) => {
