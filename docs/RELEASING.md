@@ -16,15 +16,11 @@ E2E checks build and run `supertokens-rownd-hub` locally from pinned commit `214
 
 The workflow can also be started manually from the Actions tab on `main`. Enable **Skip E2E tests for this release** to run the package and unit tests but bypass E2E tests. Manual releases from other branches are not allowed.
 
-The workflow bumps `VERSION`, `Sources/Rownd/framework/Version.swift`, and `RowndSupertokens.podspec`, validates the podspec, and creates a release commit, `vX.Y.Z` tag, and GitHub release.
-
-[CocoaPods Trunk is read-only](https://blog.cocoapods.org/CocoaPods-Specs-Repo/) and no longer accepts new versions. Podspec lint and the CocoaPods consumer test still validate the podspec and local integration; the workflow does not publish to Trunk.
+The workflow bumps `VERSION` and `Sources/Rownd/framework/Version.swift`, then creates a release commit, a `vX.Y.Z` tag for Swift Package Manager, and a GitHub release.
 
 Before releasing, the workflow verifies that `VERSION` matches the latest tag and that the tag belongs to the `main` branch history. This prevents stale branches from recreating an existing version.
 
 The existing `v0.1.9` and `v0.1.10` release commits must be merged into `main` before enabling the workflow. Do not recreate or move those published tags.
-
-If CocoaPods validation fails with a missing `libarclite` error on Xcode 15 or newer, install the missing `libarclite` files or release from an Xcode environment that still includes them. Some transitive CocoaPods dependencies still declare old iOS deployment targets, which triggers this toolchain issue during validation.
 
 ## Verify
 
