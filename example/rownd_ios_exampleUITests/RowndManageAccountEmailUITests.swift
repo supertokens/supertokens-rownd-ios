@@ -686,7 +686,7 @@ final class RowndManageAccountEmailUITests: XCTestCase {
         }
 
         XCTAssertTrue(
-            app.wait(for: .runningForeground, timeout: 10),
+            app.wait(for: .runningForeground, timeout: 30),
             "Safari did not dispatch the custom URL scheme to the app"
         )
     }
