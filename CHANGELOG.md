@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.0 (2026-12-04)
+
+* feat: handle short Hub sign-in links ([2de41d1](https://github.com/supertokens/supertokens-rownd-ios/commit/2de41d1))
+* feat: support compact magic links in the native Hub ([75e8afa](https://github.com/supertokens/supertokens-rownd-ios/commit/75e8afa))
+* fix: keep escaped query values intact when opening Hub links ([e7f9ab0](https://github.com/supertokens/supertokens-rownd-ios/commit/e7f9ab0))
+* fix: preserve escaped fragments when opening Hub links ([93aabd2](https://github.com/supertokens/supertokens-rownd-ios/commit/93aabd2))
+* fix: support keyless compact link config in the native Hub ([1c138f6](https://github.com/supertokens/supertokens-rownd-ios/commit/1c138f6))
+* test: run magic-link E2E with compact links on request ([c0dbfaf](https://github.com/supertokens/supertokens-rownd-ios/commit/c0dbfaf))
+
 ## <small>0.2.10 (2026-11-30)</small>
 
 * test: avoid competing navigations in email-change ownership fixtures ([119dbbc](https://github.com/supertokens/supertokens-rownd-ios/commit/119dbbc))
