@@ -29,6 +29,16 @@ Test output and failure details remain in the GitHub Actions console. Child proc
 inherit stdio; the runner does not capture output through pipes or create test-summary
 artifacts. This avoids introducing a pipe-drain dependency on surviving descendants.
 
+## Email-change freshness
+
+`npm run test:e2e` defaults `IOS_EMAIL_CHANGE_MAX_AGE` to 5 seconds for the
+two aged scenarios. A standalone harness defaults to 600 seconds. An aged test
+opts in when it resets the harness and waits past the returned threshold using
+the Core session creation time. A normal reset restores the 600-second window
+so fresh, linked-account, and integration tests aren't racing the short window.
+Set the variable to a positive integer to override the aged threshold, or `null`
+to disable the freshness check (aged tests then skip).
+
 ## UI failures after run 37133580499
 
 Request diagnostics also cover `POST /auth/signinup/code`,

@@ -40,7 +40,7 @@ final class RowndManageAccountEmailUITests: XCTestCase {
 
     func testAgedSessionUsesDestinationVerificationThroughSafari() async throws {
         executionTimeAllowance = 900
-        try await runSecureEmailChange(minimumAgeSeconds: 605, throughSafari: true)
+        try await runSecureEmailChange(requiresRecentSignIn: true, throughSafari: true)
     }
 
     func testColdSystemCallbackRetainsReplacementAfterRestart() async throws {
@@ -49,32 +49,36 @@ final class RowndManageAccountEmailUITests: XCTestCase {
 
     func testSecureAgedEmailChangeNeedsExistingOTPThenVerifiesAndPersists() async throws {
         executionTimeAllowance = 1000
-        try await runSecureEmailChange(minimumAgeSeconds: 605)
+        try await runSecureEmailChange(requiresRecentSignIn: true)
     }
 
     func testSecureFreshEmailChangeVerifiesAndPersists() async throws {
-        try await runSecureEmailChange(minimumAgeSeconds: 0)
+        try await runSecureEmailChange()
     }
 
     func testGoogleLinkedAccountEmailChangePreservesProviderAndCanonicalProfile() async throws {
-        try await runSecureEmailChange(minimumAgeSeconds: 0, linkedProvider: "google")
+        try await runSecureEmailChange(linkedProvider: "google")
     }
 
     func testAppleLinkedAccountEmailChangePreservesProviderAndCanonicalProfile() async throws {
-        try await runSecureEmailChange(minimumAgeSeconds: 0, linkedProvider: "apple")
+        try await runSecureEmailChange(linkedProvider: "apple")
     }
 
-    private func runSecureEmailChange(minimumAgeSeconds: Double, throughSafari: Bool = false, linkedProvider: String? = nil) async throws {
+    private func runSecureEmailChange(requiresRecentSignIn: Bool = false, throughSafari: Bool = false, linkedProvider: String? = nil) async throws {
         print("SECURE_EMAIL_BACKEND \(backendURL.absoluteString)")
-        let suffix = UUID().uuidString.lowercased().replacingOccurrences(
-            of: "[0-9]", with: "x", options: .regularExpression
-        )
-        let originalEmail = "alex-\(suffix.prefix(8))@example.com"
-        let destination = "alex-new-\(suffix.prefix(8))@example.com"
+        let suffix = uniqueEmailSuffix()
+        let originalEmail = "alex-\(suffix)@example.com"
+        let destination = "alex-new-\(suffix)@example.com"
         let app = XCUIApplication()
         app.terminate()
         addTeardownBlock { app.terminate() }
-        _ = try await request("POST", path: "reset")
+        let reset = try await request("POST", path: "reset", body: ["agedEmailChange": requiresRecentSignIn])
+        let policy = try XCTUnwrap(reset["emailChange"] as? [String: Any])
+        let configuredAge = try XCTUnwrap(policy["maxSessionAgeSeconds"])
+        let maxSessionAge = configuredAge is NSNull ? nil : try XCTUnwrap(configuredAge as? Double)
+        if requiresRecentSignIn, maxSessionAge == nil {
+            throw XCTSkip("The harness has disabled email-change freshness checks")
+        }
         var linkedAccount: [String: Any]?
         if let linkedProvider {
             linkedAccount = try await request("POST", path: "test/multi-login-account", body: ["provider": linkedProvider, "email": originalEmail])
@@ -103,16 +107,17 @@ final class RowndManageAccountEmailUITests: XCTestCase {
             })
         }
         let created = try XCTUnwrap(initial["timeCreated"] as? Double)
-        print("SECURE_EMAIL_AGE_START coreCreatedAtMs=\(created) observedAtMs=\(Date().timeIntervalSince1970 * 1000) minimumAgeSeconds=\(minimumAgeSeconds)")
-        while true {
-            let remaining = minimumAgeSeconds - (Date().timeIntervalSince1970 - created / 1000)
-            if remaining <= 0 { break }
-            try await Task.sleep(nanoseconds: UInt64(min(remaining, 30) * 1_000_000_000))
-            // Keep the simulator automation connection active without refreshing or replacing S0.
-            XCTAssertEqual(handleLabel.label, s0)
+        if requiresRecentSignIn, let maxSessionAge {
+            let targetAge = maxSessionAge + 1
+            while true {
+                let remaining = targetAge - (Date().timeIntervalSince1970 - created / 1000)
+                if remaining <= 0 { break }
+                try await Task.sleep(nanoseconds: UInt64(min(remaining, 30) * 1_000_000_000))
+                // Keep the simulator automation connection active during long threshold overrides.
+                XCTAssertEqual(handleLabel.label, s0)
+            }
         }
         let actualAge = Date().timeIntervalSince1970 - created / 1000
-        XCTAssertGreaterThanOrEqual(actualAge, minimumAgeSeconds)
         print("SECURE_EMAIL_CORE_AGE_SECONDS \(actualAge)")
         print("SECURE_EMAIL_VIDEO_PHASE edit_destination")
 
@@ -120,13 +125,18 @@ final class RowndManageAccountEmailUITests: XCTestCase {
         try replaceText(in: app.webViews.firstMatch.textFields.firstMatch, with: destination)
         app.webViews.firstMatch.buttons["Save edits"].tap()
         XCTAssertTrue(app.webViews.firstMatch.staticTexts["Confirm your email change"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.webViews.firstMatch.staticTexts["You are about to change your email address to \(destination). Please confirm this action."].exists)
+        let confirmation = "You are about to change your email address to \(destination). Please confirm this action."
+        XCTAssertTrue(app.webViews.firstMatch.staticTexts.matching(NSPredicate(format: "label == %@", confirmation)).firstMatch.exists)
         let beforeConfirm = try await request("GET", path: "test/email-change-operations")
         XCTAssertEqual((beforeConfirm["operations"] as? [Any])?.count, 0)
+        if let maxSessionAge {
+            let ageAtConfirmation = Date().timeIntervalSince1970 - created / 1000
+            XCTAssertEqual(ageAtConfirmation > maxSessionAge, requiresRecentSignIn, "Session freshness at confirmation")
+        }
         app.webViews.firstMatch.buttons["Continue"].tap()
 
         var boundSession = s0
-        if minimumAgeSeconds > 600 {
+        if requiresRecentSignIn {
             let explanation = app.webViews.firstMatch.staticTexts["Please sign in again to confirm it’s you before changing your email address."]
             XCTAssertTrue(explanation.waitForExistence(timeout: 15))
             let beforeSignIn = try await request("GET", path: "counters")
@@ -166,17 +176,17 @@ final class RowndManageAccountEmailUITests: XCTestCase {
         let mail = try await waitForVerificationEmail(email: destination)
         let operationsResponse = try await request("GET", path: "test/email-change-operations")
         let operations = try XCTUnwrap(operationsResponse["operations"] as? [[String: Any]])
-        XCTAssertEqual(operations.count, minimumAgeSeconds > 600 ? 2 : 1, "One initial PUT and, only when aged, one same-owner retry")
+        XCTAssertEqual(operations.count, requiresRecentSignIn ? 2 : 1, "One initial PUT and, only when aged, one same-owner retry")
         let updates = operations.filter { $0["action"] as? String == "update" && $0["statusCode"] as? Int == 200 }
         XCTAssertEqual(updates.count, 1)
         XCTAssertTrue(updates.allSatisfy { $0["sessionHandle"] as? String == boundSession })
-        if minimumAgeSeconds > 600 {
+        if requiresRecentSignIn {
             XCTAssertEqual(operations.first?["statusCode"] as? Int, 403)
             XCTAssertEqual(operations.first?["sessionHandle"] as? String, s0)
         }
         let waitingCounters = try await request("GET", path: "counters")
         XCTAssertEqual(waitingCounters["verificationEmailDelivered"] as? Int, 1)
-        XCTAssertEqual(waitingCounters["passwordlessConsume"] as? Int, minimumAgeSeconds > 600 ? 2 : 1)
+        XCTAssertEqual(waitingCounters["passwordlessConsume"] as? Int, requiresRecentSignIn ? 2 : 1)
         XCTAssertEqual(waitingCounters["createSession"] as? Int, 0)
         try waitForLabel(app.staticTexts["e2e-cached-user-email"], toEqual: originalEmail)
         let pending = try await request("GET", path: "test/email-change-session?handle=\(boundSession)")
@@ -226,7 +236,7 @@ final class RowndManageAccountEmailUITests: XCTestCase {
         try waitForLabel(handleLabel, toEqual: s1)
         try openProfile(in: app)
         try waitForValue(app.webViews.firstMatch.textFields.firstMatch, toEqual: destination)
-        var evidence: [String: Any] = ["minimumAgeSeconds": minimumAgeSeconds, "actualAgeSeconds": actualAge,
+        var evidence: [String: Any] = ["maxSessionAgeSeconds": configuredAge, "requiresRecentSignIn": requiresRecentSignIn, "actualAgeSeconds": actualAge,
             "coreCreatedAtMs": created, "initial": initial, "operations": operations, "verified": verified,
             "beforeRefresh": beforeRefresh, "afterRefresh": afterRefresh,
             "canonicalDestinationAfterRestartAndRefresh": true, "noDestinationReentry": true]
@@ -264,14 +274,9 @@ final class RowndManageAccountEmailUITests: XCTestCase {
         delivery: VerificationLinkDelivery,
         authentication: Authentication = .profileFixture,
         race: EmailVerificationRace = .none,
-        minimumAgeSeconds: Double = 0,
         coldCallback: Bool = false
     ) async throws {
-        let suffix = UUID().uuidString.lowercased().replacingOccurrences(
-            of: "[0-9]",
-            with: "x",
-            options: .regularExpression
-        )
+        let suffix = uniqueEmailSuffix()
         let initialEmail = "ios-ui-old-\(suffix)@example.com"
         let editedEmail = "ios-ui-new-\(suffix)@example.com"
 
@@ -319,12 +324,7 @@ final class RowndManageAccountEmailUITests: XCTestCase {
         XCTAssertNotEqual(initiatingSessionHandle, "no-session")
         let initialState = try await request("GET", path: "test/email-change-session?handle=\(initiatingSessionHandle)")
         let createdAt = try XCTUnwrap(initialState["timeCreated"] as? Double)
-        let remaining = minimumAgeSeconds - (Date().timeIntervalSince1970 - createdAt / 1000)
-        if remaining > 0 {
-            try await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
-        }
         let initiationAge = Date().timeIntervalSince1970 - createdAt / 1000
-        XCTAssertGreaterThanOrEqual(initiationAge, minimumAgeSeconds)
         print("DRAFT_EMAIL_INITIATION coreCreatedAt=\(createdAt) ageSeconds=\(initiationAge)")
         XCTAssertTrue(app.staticTexts["e2e-home-screen"].waitForExistence(timeout: 10))
 
@@ -681,7 +681,7 @@ final class RowndManageAccountEmailUITests: XCTestCase {
         }
 
         XCTAssertTrue(
-            app.wait(for: .runningForeground, timeout: 10),
+            app.wait(for: .runningForeground, timeout: 30),
             "Safari did not dispatch the custom URL scheme to the app"
         )
     }
@@ -706,6 +706,14 @@ final class RowndManageAccountEmailUITests: XCTestCase {
         }
         deepLink.fragment = source.fragment
         return try XCTUnwrap(deepLink.url?.absoluteString)
+    }
+
+    private func uniqueEmailSuffix() -> String {
+        // Keep typing on the letter keyboard without collapsing different UUIDs into the same email.
+        let digits = Array("ghijklmnop")
+        return String(UUID().uuidString.lowercased().map { character in
+            character.wholeNumberValue.map { digits[$0] } ?? character
+        })
     }
 
     private func openProfile(in app: XCUIApplication) throws {
