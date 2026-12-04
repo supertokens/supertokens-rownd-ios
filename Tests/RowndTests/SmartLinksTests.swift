@@ -62,7 +62,7 @@ import Testing
     @Test func compactSignInLinkGetsAppConfigInjectedBeforeItsFragment() async throws {
         try await withSmartLinksTestConfig {
             let sourceUrl = try #require(URL(string:
-                "rownd-smart-links-tests://account/login?preAuthSessionId=pre-auth&d=m&r=%2Fdone%3Fa%3D1%26b%3D2#link-code"
+                "rownd-smart-links-tests://account/login?preAuthSessionId=pre-auth&d=m&r=%2Fdone%3Fa%3D1%26b%3D2#lc%2Fz"
             ))
 
             #expect(SmartLinks.handleSmartLink(url: sourceUrl))
@@ -73,7 +73,7 @@ import Testing
             let expectedConfig = try #require(Data(expectedJson.utf8).base64EncodedString()
                 .addingPercentEncoding(withAllowedCharacters: .alphanumerics))
             #expect(mappedUrl.absoluteString ==
-                "https://hub.smart-links.test/account/login?preAuthSessionId=pre-auth&d=m&r=%2Fdone%3Fa%3D1%26b%3D2&config=\(expectedConfig)#link-code"
+                "https://hub.smart-links.test/account/login?preAuthSessionId=pre-auth&d=m&r=%2Fdone%3Fa%3D1%26b%3D2&config=\(expectedConfig)#lc%2Fz"
             )
             #expect(try hubDecodedConfig(mappedUrl) == expectedJson)
         }

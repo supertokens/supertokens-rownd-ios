@@ -123,9 +123,10 @@ class SmartLinks {
         }
 
         components.path = hubPath
+        let incomingComponents = URLComponents(url: url, resolvingAgainstBaseURL: false)
         // Decoding would turn escaped `&`, `=` and `+` inside values (e.g. a redirect path) into separators.
-        components.percentEncodedQuery = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedQuery
-        components.fragment = url.fragment
+        components.percentEncodedQuery = incomingComponents?.percentEncodedQuery
+        components.percentEncodedFragment = incomingComponents?.percentEncodedFragment
         return injectingCompactLinkConfig(into: components).url
     }
 
