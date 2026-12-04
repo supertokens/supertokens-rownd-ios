@@ -10,6 +10,10 @@ on:
         required: false
         default: false
         type: boolean
+      recover_tag:
+        description: Create the GitHub release for an existing tag (vX.Y.Z)
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -21,7 +25,7 @@ concurrency:
 jobs:
   test:
     name: Test
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && !inputs.recover_tag
     runs-on: macos-15
     timeout-minutes: 30
 
@@ -56,30 +60,9 @@ jobs:
       - name: Run package and unit tests
         run: npm run test:version && npm run test:package && npm run test:example:unit
 
-  cocoapods:
-    name: CocoaPods
-    if: github.ref == 'refs/heads/main'
-    runs-on: macos-15
-    timeout-minutes: 30
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Set up Xcode
-        uses: maxim-lobanov/setup-xcode@v1.7.0
-        with:
-          xcode-version: 26.0.1
-
-      - name: Prepare iOS simulator
-        timeout-minutes: 25
-        run: bash .github/scripts/setup-ios-simulator.sh
-
-      - name: Run CocoaPods consumer runtime test
-        run: bash Tests/CocoaPodsRuntime/run.sh
-
   e2e:
     name: E2E
-    if: github.ref == 'refs/heads/main' && (github.event_name != 'workflow_dispatch' || !inputs.skip_e2e)
+    if: github.ref == 'refs/heads/main' && !inputs.recover_tag && (github.event_name != 'workflow_dispatch' || !inputs.skip_e2e)
     runs-on: macos-15-intel
     # Keep the E2E step deadline below the job deadline so diagnostics can run.
     timeout-minutes: 85
@@ -179,13 +162,13 @@ jobs:
 
   release:
     name: Release
-    needs: [test, cocoapods, e2e]
+    needs: [test, e2e]
     if: >-
       always() &&
       github.ref == 'refs/heads/main' &&
-      needs.test.result == 'success' &&
-      needs.cocoapods.result == 'success' &&
-      (needs.e2e.result == 'success' || needs.e2e.result == 'skipped')
+      ((github.event_name == 'workflow_dispatch' && inputs.recover_tag) ||
+        (needs.test.result == 'success' &&
+         (needs.e2e.result == 'success' || needs.e2e.result == 'skipped')))
     runs-on: macos-15
     timeout-minutes: 30
     permissions:
@@ -198,20 +181,24 @@ jobs:
           fetch-depth: 0
 
       - name: Set up Xcode
+        if: ${{ !inputs.recover_tag }}
         uses: maxim-lobanov/setup-xcode@v1.7.0
         with:
           xcode-version: 26.0.1
 
       - name: Set up Node.js
+        if: ${{ !inputs.recover_tag }}
         uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
 
       - name: Install dependencies
+        if: ${{ !inputs.recover_tag }}
         run: npm ci
 
       - name: Verify release history
+        if: ${{ !inputs.recover_tag }}
         run: |
           current_tag="v$(tr -d '[:space:]' < VERSION)"
           latest_tag="$(git tag --list 'v*' --sort=-version:refname | head -1)"
@@ -227,29 +214,20 @@ jobs:
           fi
 
       - name: Configure Git
+        if: ${{ !inputs.recover_tag }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-      - name: Configure CocoaPods credentials
-        env:
-          COCOAPODS_TRUNK_USERNAME: ${{ secrets.COCOAPODS_TRUNK_USERNAME }}
-          COCOAPODS_TRUNK_PASSWORD: ${{ secrets.COCOAPODS_TRUNK_PASSWORD }}
-        run: |
-          : "${COCOAPODS_TRUNK_USERNAME:?COCOAPODS_TRUNK_USERNAME secret is not configured}"
-          : "${COCOAPODS_TRUNK_PASSWORD:?COCOAPODS_TRUNK_PASSWORD secret is not configured}"
-
-          umask 077
-          printf 'machine trunk.cocoapods.org\n  login %s\n  password %s\n' \
-            "$COCOAPODS_TRUNK_USERNAME" \
-            "$COCOAPODS_TRUNK_PASSWORD" > "$HOME/.netrc"
-          chmod 600 "$HOME/.netrc"
-
       - name: Release
+        if: ${{ !inputs.recover_tag }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: npm run release -- --ci
 
-      - name: Remove CocoaPods credentials
-        if: always()
-        run: rm -f "$HOME/.netrc"
+      - name: Recover GitHub release
+        if: github.event_name == 'workflow_dispatch' && inputs.recover_tag
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RECOVER_TAG: ${{ inputs.recover_tag }}
+        run: bash .github/scripts/recover-github-release.sh "$RECOVER_TAG"

@@ -17,8 +17,6 @@ npm run test:e2e
 
 Run the same package and unit tests as the PR check with `npm run test:pr`. Run the complete release suite with `npm run test:all`.
 
-Run `npm run test:cocoapods` to install the local pod into generated static-library, static-framework, and dynamic-framework consumers and exercise the vendored bottom sheet on an iOS simulator. Set `COCOAPODS_RUNTIME_DESTINATION` to use a simulator other than `iPhone 17`. Set `KEEP_COCOAPODS_RUNTIME_FIXTURE=1` to retain each consumer under `$TMPDIR/rownd-cocoapods-runtime/<linkage>` for debugging.
-
 The E2E runner builds and starts the Hub automatically. Set `IOS_LOCAL_HUB_REPO` to use a different checkout path or `E2E_HUB_PORT` to change its port.
 
 The default run executes the dedicated `RowndIntegration` package scheme, then builds the `RowndE2E` example workspace scheme once for hosted example, standard UI, and Safari phases using `test-without-building`. All four phases share one Hub/backend lifetime, with backend resets between phases and native/WebKit state reset by each UI test. Each phase gets a unique xcresult under `IOS_E2E_UI_RESULTS_DIR` (default: `$TMPDIR/ios-e2e-results`). Build products stay local under `IOS_E2E_DERIVED_DATA` (default: `$TMPDIR/ios-e2e-derived-data`, separate `integration` and `example` subdirectories); they are rebuilt before each run and never uploaded to CI caches. The separate package/unit jobs retain `RowndTests`, `AnyCodableTests`, and `GzipTests` coverage.
