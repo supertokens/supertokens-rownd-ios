@@ -125,7 +125,8 @@ final class RowndManageAccountEmailUITests: XCTestCase {
         try replaceText(in: app.webViews.firstMatch.textFields.firstMatch, with: destination)
         app.webViews.firstMatch.buttons["Save edits"].tap()
         XCTAssertTrue(app.webViews.firstMatch.staticTexts["Confirm your email change"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.webViews.firstMatch.staticTexts["You are about to change your email address to \(destination). Please confirm this action."].exists)
+        let confirmation = "You are about to change your email address to \(destination). Please confirm this action."
+        XCTAssertTrue(app.webViews.firstMatch.staticTexts.matching(NSPredicate(format: "label == %@", confirmation)).firstMatch.exists)
         let beforeConfirm = try await request("GET", path: "test/email-change-operations")
         XCTAssertEqual((beforeConfirm["operations"] as? [Any])?.count, 0)
         if let maxSessionAge {
