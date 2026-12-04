@@ -100,16 +100,16 @@ import WebKit
         try await loader.load(hub.hubWebController.webView, url: server.baseURL.appendingPathComponent("mobile_app"))
     }
 
-    @Test func compactSignInCallbackIsClaimedAsTheConfigInjectedUrlTheHubLoads() async throws {
+    @Test func shortSignInCallbackIsClaimedAsTheConfigInjectedUrlTheHubLoads() async throws {
         try await withSession {
-            Rownd.config.appKey = "owned-app"
+            Rownd.config.appKey = ""
             Rownd.config.pendingHubDeepLinkUrl = nil
             let owner = Self.presentOwnedSignIn()
             Rownd.emailChangeContinuation.registerChallenge("owned-challenge", owner: owner)
             let config = try #require(SmartLinks.compactLinkConfig())
 
             #expect(SmartLinks.handleSmartLink(url: URL(string:
-                "\(Rownd.config.deepLinkScheme)://account/login?preAuthSessionId=owned-challenge&d=m#link-code"
+                "\(Rownd.config.deepLinkScheme)://l?preAuthSessionId=owned-challenge&d=m#link-code"
             )))
 
             // The claim runs on the next main-actor turn with the URL queued for the Hub.

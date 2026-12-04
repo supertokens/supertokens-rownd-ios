@@ -160,7 +160,7 @@ func application(
 }
 ```
 
-Links delivered while `Rownd.configure()` is still running are queued and handled after configuration completes. The SDK tells the Hub it supports compact magic links (the backend plugin's `compactMagicLinks` option). Those links omit your app key and API domain, so the SDK adds them back when it opens the link on `baseUrl`. `handleSmartLink` returns `false` for URLs that do not match a supported Rownd sign-in or email-verification route, allowing the app to route them elsewhere.
+Links delivered while `Rownd.configure()` is still running are queued and handled after configuration completes. With a configured SuperTokens API domain, the SDK tells the Hub it supports compact magic links (the backend plugin's `compactMagicLinks` option). The SDK adds the API domain and optional app key when opening a compact link on `baseUrl`. It handles `/l` as `/account/login`. `handleSmartLink` returns `false` for URLs that do not match a supported Rownd sign-in or email-verification route, allowing the app to route them elsewhere.
 
 If you configure values through Xcode scheme environment variables, remember those variables are only present when launching from Xcode. Universal links that launch an already installed app will use values from code defaults, build settings, or `Info.plist`.
 

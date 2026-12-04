@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UIKit
 
 @testable import Rownd
 
@@ -200,12 +201,34 @@ import Testing
         try await withSmartLinksTestConfig {
             for link in [
                 "https://evil.example.com/account/login?preAuthSessionId=pre-auth#link-code",
+                "https://evil.example.com/l?preAuthSessionId=pre-auth#link-code",
                 "https://rownd-hub.supertokens.com.evil.example/account/login?preAuthSessionId=pre-auth#link-code",
                 "other-scheme://account/login?preAuthSessionId=pre-auth#link-code",
             ] {
                 #expect(!SmartLinks.handleSmartLink(url: URL(string: link)))
             }
             #expect(Rownd.config.pendingHubDeepLinkUrl == nil)
+        }
+    }
+
+    @Test(arguments: [
+        "https://links.rownd-hub.supertokens.com/l",
+        "rownd-smart-links-tests://l",
+    ])
+    func shortSignInLinksFromLaunchOptionsAreRebuiltWithCompactConfig(link: String) async throws {
+        try await withSmartLinksTestConfig {
+            Rownd.config.appKey = ""
+            let sourceUrl = try #require(URL(string: "\(link)?preAuthSessionId=pre-auth&d=m#lc%2Fz"))
+            #expect(SmartLinks.canHandleSmartLink(url: sourceUrl))
+
+            SmartLinks.handleSmartLinkLaunchBehavior(launchOptions: [.url: sourceUrl])
+
+            let mappedUrl = try #require(Rownd.config.pendingHubDeepLinkUrl)
+            let config = try #require(rawQueryValue("config", in: mappedUrl))
+            #expect(mappedUrl.absoluteString ==
+                "https://hub.smart-links.test/account/login?preAuthSessionId=pre-auth&d=m&config=\(config)#lc%2Fz"
+            )
+            #expect(try hubDecodedConfig(mappedUrl).contains(#""linkCapabilities":["compact"]"#))
         }
     }
 

@@ -106,17 +106,18 @@ class SmartLinks {
             return nil
         }
 
-        let hubPath: String
+        let incomingPath: String
         if url.scheme == Rownd.config.deepLinkScheme {
             let path = url.path.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            hubPath = path.isEmpty ? "/\(host)" : "/\(host)/\(path)"
+            incomingPath = path.isEmpty ? "/\(host)" : "/\(host)/\(path)"
         } else if url.scheme == "https", host == components.host || matchesSignInLinkPattern(host) {
-            hubPath = url.path
+            incomingPath = url.path
         } else {
             logger.debug("Smart link host/scheme did not match: scheme=\(url.scheme ?? "nil") host=\(host) baseHost=\(components.host ?? "nil") pattern=\(Rownd.config.signInLinkPattern)")
             return nil
         }
 
+        let hubPath = incomingPath == "/l" ? "/account/login" : incomingPath
         guard hubPath == "/account/login" || hubPath == "/account/verify-email" else {
             logger.debug("Smart link path is unsupported: \(hubPath)")
             return nil
