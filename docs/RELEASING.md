@@ -4,7 +4,6 @@
 
 Add these GitHub Actions repository secrets:
 
-- `COCOAPODS_TRUNK_USERNAME` and `COCOAPODS_TRUNK_PASSWORD`: credentials written to a permission-restricted `~/.netrc` entry for `trunk.cocoapods.org`.
 - `ROWND_HUB_REPOSITORY_TOKEN`: a fine-grained GitHub token with resource owner `supertokens`, restricted to `supertokens-rownd-hub`, with read-only Contents permission. GitHub grants read-only Metadata permission automatically.
 
 The Hub token may instead be an organization Actions secret restricted to this repository. The built-in `GITHUB_TOKEN` handles SDK checkout and release operations, but it cannot read another private repository.
@@ -17,7 +16,9 @@ E2E checks build and run `supertokens-rownd-hub` locally from pinned commit `214
 
 The workflow can also be started manually from the Actions tab on `main`. Enable **Skip E2E tests for this release** to run the package and unit tests but bypass E2E tests. Manual releases from other branches are not allowed.
 
-The workflow bumps `VERSION`, `Sources/Rownd/framework/Version.swift`, and `RowndSupertokens.podspec`, validates the podspec, creates a release commit and `vX.Y.Z` tag, creates the GitHub release, and publishes `RowndSupertokens` to CocoaPods.
+The workflow bumps `VERSION`, `Sources/Rownd/framework/Version.swift`, and `RowndSupertokens.podspec`, validates the podspec, and creates a release commit, `vX.Y.Z` tag, and GitHub release.
+
+[CocoaPods Trunk is read-only](https://blog.cocoapods.org/CocoaPods-Specs-Repo/) and no longer accepts new versions. Podspec lint and the CocoaPods consumer test still validate the podspec and local integration; the workflow does not publish to Trunk.
 
 Before releasing, the workflow verifies that `VERSION` matches the latest tag and that the tag belongs to the `main` branch history. This prevents stale branches from recreating an existing version.
 
@@ -27,10 +28,6 @@ If CocoaPods validation fails with a missing `libarclite` error on Xcode 15 or n
 
 ## Verify
 
-After release, confirm CocoaPods can see the published pod:
+After release, confirm the GitHub release exists for the expected tag.
 
-```sh
-pod trunk info RowndSupertokens
-```
-
-If CocoaPods publication fails after the GitHub release is created, inspect the release workflow logs, fix the publication issue, and publish the tagged podspec manually. Do not recreate or move an existing release tag.
+If the tag was pushed but the GitHub release failed, inspect the logs and fix the underlying issue. Run **Release** from the Actions tab on `main` and set `recover_tag` to the existing `vX.Y.Z` tag. Recovery skips tests and version bumps, verifies the tag is in `main` history and matches its `VERSION`, and uses the tagged changelog for the release notes. If the GitHub release already exists, recovery leaves it unchanged. Do not recreate or move an existing release tag.
