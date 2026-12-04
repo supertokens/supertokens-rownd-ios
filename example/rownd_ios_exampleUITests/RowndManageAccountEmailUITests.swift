@@ -66,11 +66,9 @@ final class RowndManageAccountEmailUITests: XCTestCase {
 
     private func runSecureEmailChange(requiresRecentSignIn: Bool = false, throughSafari: Bool = false, linkedProvider: String? = nil) async throws {
         print("SECURE_EMAIL_BACKEND \(backendURL.absoluteString)")
-        let suffix = UUID().uuidString.lowercased().replacingOccurrences(
-            of: "[0-9]", with: "x", options: .regularExpression
-        )
-        let originalEmail = "alex-\(suffix.prefix(8))@example.com"
-        let destination = "alex-new-\(suffix.prefix(8))@example.com"
+        let suffix = uniqueEmailSuffix()
+        let originalEmail = "alex-\(suffix)@example.com"
+        let destination = "alex-new-\(suffix)@example.com"
         let app = XCUIApplication()
         app.terminate()
         addTeardownBlock { app.terminate() }
@@ -277,11 +275,7 @@ final class RowndManageAccountEmailUITests: XCTestCase {
         race: EmailVerificationRace = .none,
         coldCallback: Bool = false
     ) async throws {
-        let suffix = UUID().uuidString.lowercased().replacingOccurrences(
-            of: "[0-9]",
-            with: "x",
-            options: .regularExpression
-        )
+        let suffix = uniqueEmailSuffix()
         let initialEmail = "ios-ui-old-\(suffix)@example.com"
         let editedEmail = "ios-ui-new-\(suffix)@example.com"
 
@@ -711,6 +705,14 @@ final class RowndManageAccountEmailUITests: XCTestCase {
         }
         deepLink.fragment = source.fragment
         return try XCTUnwrap(deepLink.url?.absoluteString)
+    }
+
+    private func uniqueEmailSuffix() -> String {
+        // Keep typing on the letter keyboard without collapsing different UUIDs into the same email.
+        let digits = Array("ghijklmnop")
+        return String(UUID().uuidString.lowercased().map { character in
+            character.wholeNumberValue.map { digits[$0] } ?? character
+        })
     }
 
     private func openProfile(in app: XCUIApplication) throws {
