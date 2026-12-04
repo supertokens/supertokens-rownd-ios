@@ -123,6 +123,7 @@ const appName = 'Rownd iOS Integration Tests';
 const hubBaseUrl = process.env.IOS_HUB_BASE_URL || 'http://127.0.0.1:8788';
 const hubHealthUrl = process.env.IOS_HUB_HEALTH_URL || `${hubBaseUrl}/health`;
 const websiteDomain = process.env.IOS_WEBSITE_DOMAIN || new URL(hubBaseUrl).origin;
+const compactMagicLinksEnabled = process.env.IOS_E2E_COMPACT_MAGIC_LINKS === '1';
 const appId = 'app_test_rownd_ios';
 const appKey = 'test_app_key';
 const rowndAppUserIdClaim = 'https://auth.rownd.io/app_user_id';
@@ -747,6 +748,7 @@ async function createIntegrationHarness(): Promise<IntegrationHarness> {
       plugins: [
         RowndMigrationPlugin.init({
           emailChange: { maxSessionAgeSeconds: process.env.IOS_EMAIL_CHANGE_MAX_AGE === 'null' ? null : 600 },
+          compactMagicLinks: compactMagicLinksEnabled,
           rowndAppKey: appKey,
           rowndAppSecret: 'rownd-e2e-secret-rownd-e2e-secret',
           schema: {
@@ -1251,7 +1253,7 @@ async function createIntegrationHarness(): Promise<IntegrationHarness> {
       return;
     }
 
-    res.json({ status: 'OK', ...latestPasswordlessEmail });
+    res.json({ status: 'OK', ...latestPasswordlessEmail, compactMagicLinks: compactMagicLinksEnabled });
   });
 
   app.get('/test/passwordless/consumes', (_req, res) => {

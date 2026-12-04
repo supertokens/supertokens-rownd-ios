@@ -100,6 +100,30 @@ import WebKit
         try await loader.load(hub.hubWebController.webView, url: server.baseURL.appendingPathComponent("mobile_app"))
     }
 
+    @Test func shortSignInCallbackIsClaimedAsTheConfigInjectedUrlTheHubLoads() async throws {
+        try await withSession {
+            Rownd.config.appKey = ""
+            Rownd.config.pendingHubDeepLinkUrl = nil
+            let owner = Self.presentOwnedSignIn()
+            Rownd.emailChangeContinuation.registerChallenge("owned-challenge", owner: owner)
+            let config = try #require(SmartLinks.compactLinkConfig())
+
+            #expect(SmartLinks.handleSmartLink(url: URL(string:
+                "\(Rownd.config.deepLinkScheme)://l?preAuthSessionId=owned-challenge&d=m#link-code"
+            )))
+
+            // The claim runs on the next main-actor turn with the URL queued for the Hub.
+            #expect(Rownd.config.pendingHubDeepLinkUrl?.absoluteString ==
+                "https://hub.example.test/account/login?preAuthSessionId=owned-challenge&d=m&config=\(config)#link-code")
+            for _ in 0..<100 where Rownd.emailChangeContinuation.owner == owner {
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            #expect(Rownd.emailChangeContinuation.owner != owner)
+            #expect(Rownd.emailChangeContinuation.record?.phase == .signingIn)
+            #expect(Rownd.emailChangeContinuation.record?.challengeId == nil)
+        }
+    }
+
     @Test func googleOwnedAttemptCannotBecomeOrdinaryAfterNewDirectAttempt() async throws {
         try await withSession {
             _ = Self.presentOwnedSignIn()

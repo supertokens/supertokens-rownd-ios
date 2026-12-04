@@ -323,6 +323,29 @@ import Testing
         }
     }
 
+    @Test func hubLoaderConfigAdvertisesCompactLinkCapability() async throws {
+        var config = RowndConfig()
+        config.supertokens = RowndSuperTokensConfig(
+            appName: "Example App",
+            apiDomain: "https://api.example.com"
+        )
+
+        let base64EncodedConfig = Data(config.toJson().utf8).base64EncodedString()
+        let url = try #require(HubViewController.buildHubLoaderUrl(
+            baseUrl: config.baseUrl,
+            config: config,
+            base64EncodedConfig: base64EncodedConfig,
+            signInHash: nil
+        )?.url)
+        let components = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        #expect(components.path == "/mobile_app")
+        let configValue = try #require(components.queryItems?.first { $0.name == "config" }?.value)
+        let data = try #require(Data(base64Encoded: configValue))
+        let decoded = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+
+        #expect(decoded["linkCapabilities"] as? [String] == ["compact"])
+    }
+
     @Test func hubLoaderUrlIncludesRequiredScriptQueryParams() async throws {
         try await withGlobalTestLock {
             var config = RowndConfig()
