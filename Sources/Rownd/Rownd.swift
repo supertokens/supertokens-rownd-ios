@@ -1065,6 +1065,18 @@ internal enum RowndSignInLoginStep: String, Codable {
     case error = "error"
 }
 
+/// Error screens the Hub can show instead of its generic sign-in failure.
+internal enum RowndSignInErrorKind: String, Encodable {
+    case disconnectedMethod = "disconnected-method"
+
+    init?(_ error: Error) {
+        guard let refusal = error as? SuperTokensSignInUpRefusedError,
+              refusal.status == "SIGN_IN_UP_NOT_ALLOWED",
+              refusal.reason == "SIGN_IN_METHOD_DISCONNECTED" else { return nil }
+        self = .disconnectedMethod
+    }
+}
+
 internal struct RowndSignInJsOptions: Encodable {
     public var token: String?
     public var loginStep: RowndSignInLoginStep?
@@ -1074,6 +1086,7 @@ internal struct RowndSignInJsOptions: Encodable {
     public var signInType: SignInType?
     public var challengeId: String?
     public var userIdentifier: String?
+    public var errorKind: RowndSignInErrorKind?
 
     enum CodingKeys: String, CodingKey {
         case token, intent
@@ -1083,6 +1096,7 @@ internal struct RowndSignInJsOptions: Encodable {
         case signInType = "sign_in_type"
         case challengeId = "request_id"
         case userIdentifier = "identifier"
+        case errorKind = "error_kind"
     }
 }
 

@@ -320,7 +320,8 @@ class AppleSignUpCoordinator: NSObject {
                 Rownd.updateSignInForNativeCompletion(
                     jsFnOptions: RowndSignInJsOptions(
                         loginStep: .error,
-                        signInType: .apple
+                        signInType: .apple,
+                        errorKind: RowndSignInErrorKind(error)
                     ),
                     requestID: hubRequestID
                 )
