@@ -4,6 +4,11 @@ import Testing
 @testable import Rownd
 
 @Suite(.serialized) struct SuperTokensThirdPartySignInClientTests {
+    private static let existingSession = SuperTokensSessionBridge.SessionIdentity(
+        accessToken: "existing-access-token",
+        generation: 1,
+        stable: .init(sessionHandle: "session", userId: "user", tenantId: "public")
+    )
     private static let appleSessionHeaders = [
         "Content-Type": "application/json",
         "st-access-token": "apple-access-token",
@@ -43,6 +48,85 @@ import Testing
             let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
             #expect(json["intent"] as? String == "sign_in")
             #expect(json["shouldTryLinkingWithSessionUser"] as? Bool == false)
+            #expect(ThirdPartySignInURLProtocol.lastRequest?.value(forHTTPHeaderField: "fdi-version") == "4.1")
+            #expect(ThirdPartySignInURLProtocol.lastRequest?.value(forHTTPHeaderField: "Authorization") == nil)
+        }
+    }
+
+    @Test(arguments: ["google", "apple"])
+    func linkedExchangeSendsExistingSessionAndExplicitFlag(_ provider: String) async throws {
+        try await withGlobalTestLock {
+            ThirdPartySignInURLProtocol.reset()
+            ThirdPartySignInURLProtocol.responseBody = Data(#"{"status":"OK","createdNewRecipeUser":false}"#.utf8)
+            ThirdPartySignInURLProtocol.responseHeaders = ["Content-Type": "application/json"]
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [ThirdPartySignInURLProtocol.self]
+            let session = URLSession(configuration: configuration)
+            let client = SuperTokensThirdPartySignInClient(
+                apiDomain: "https://auth.example.com", apiBasePath: "/auth", session: session, appleSession: session
+            )
+            let context = SuperTokensThirdPartySignInClient.ExchangeContext.linkWithSessionUser(Self.existingSession)
+            if provider == "google" {
+                _ = try await client.signInWithGoogle(idToken: "proof", context: context)
+            } else {
+                let response = try await client.signInWithApple(authorizationCode: "proof", clientType: "ios", context: context)
+                #expect(response.sessionTokens == nil)
+            }
+            let request = try #require(ThirdPartySignInURLProtocol.lastRequest)
+            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer existing-access-token")
+            #expect(request.value(forHTTPHeaderField: "fdi-version") == "4.1")
+            let body = try #require(ThirdPartySignInURLProtocol.lastRequestBody)
+            let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            #expect(json["shouldTryLinkingWithSessionUser"] as? Bool == true)
+            #expect(json["reconnect"] == nil)
+        }
+    }
+
+    @Test(arguments: [UserAuthLevel.guest, .instant, .verified])
+    func exchangeContextLinksOnlyForAnonymousSessionsOrExplicitConnect(_ authLevel: UserAuthLevel) async throws {
+        try await withGlobalTestLock {
+            try await Self.checkExchangeContext(authLevel)
+        }
+    }
+
+    @MainActor private static func checkExchangeContext(_ authLevel: UserAuthLevel) async throws {
+        let store = Context.currentContext.store
+        let originalUser = store.state.user
+        defer { store.dispatch(SetUserState(payload: originalUser)) }
+        var user = originalUser
+        user.authLevel = authLevel
+        store.dispatch(SetUserState(payload: user))
+        typealias ExchangeContext = SuperTokensThirdPartySignInClient.ExchangeContext
+        let linked = ExchangeContext.linkWithSessionUser(existingSession)
+        let ordinary = try await ExchangeContext.resolve(continuingEmailChange: false, purpose: nil) { existingSession }
+        #expect(ordinary == (authLevel == .verified ? .ordinary : linked))
+        let absentSession = try await ExchangeContext.resolve(continuingEmailChange: false, purpose: nil) { nil }
+        #expect(absentSession == .ordinary)
+        let connect = try await ExchangeContext.resolve(continuingEmailChange: false, purpose: .connectAccount) { existingSession }
+        #expect(connect == linked)
+        let emailChange = try await ExchangeContext.resolve(continuingEmailChange: true, purpose: .connectAccount) { existingSession }
+        #expect(emailChange == .emailChange)
+        await #expect(throws: RowndError.self) {
+            _ = try await ExchangeContext.resolve(continuingEmailChange: false, purpose: .connectAccount) { nil }
+        }
+    }
+
+    @Test(arguments: [
+        ("SIGN_IN_METHOD_DISCONNECTED" as String?, "disconnected-method" as String?),
+        ("DISCONNECT_OWNER_CHANGED", "account-review"),
+        ("DISCONNECT_POLICY_INVALID", "account-review"),
+        ("OTHER_REASON", nil),
+        (nil, nil)
+    ])
+    func hubErrorOptionsEncodeOnlyTheFriendlyErrorContract(reason: String?, kind: String?) throws {
+        let error = SuperTokensSignInUpRefusedError(status: "SIGN_IN_UP_NOT_ALLOWED", reason: reason)
+        for method in [SignInType.google, .apple] {
+            let options = RowndSignInJsOptions.nativeFailure(method: method, error: error)
+            let data = try JSONEncoder().encode(options)
+            let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: String])
+            var expected = ["login_step": "error", "sign_in_type": method.rawValue]
+            expected["error_kind"] = kind
+            #expect(json == expected)
         }
     }
 
@@ -65,6 +149,7 @@ import Testing
             let response = try await client.signInWithGoogle(idToken: "google-id-token")
 
             #expect(response.userType == .NewUser)
+            #expect(response.expectedAccessToken == "google-access-token")
             let request = try #require(ThirdPartySignInURLProtocol.lastRequest)
             #expect(request.url?.absoluteString == "https://auth.example.com/auth/signinup")
             #expect(request.httpMethod == "POST")
@@ -75,6 +160,7 @@ import Testing
             let body = try #require(ThirdPartySignInURLProtocol.lastRequestBody)
             let json = try JSONSerialization.jsonObject(with: body) as? [String: Any]
             #expect(json?["thirdPartyId"] as? String == "google")
+            #expect(json?["shouldTryLinkingWithSessionUser"] as? Bool == false)
             let tokens = json?["oAuthTokens"] as? [String: Any]
             #expect(tokens?["id_token"] as? String == "google-id-token")
             #expect(json?["redirectURIInfo"] == nil)
@@ -133,6 +219,7 @@ import Testing
             #expect(request.url?.absoluteString == "https://auth.example.com/auth/signinup")
             #expect(request.httpMethod == "POST")
             #expect(request.value(forHTTPHeaderField: "rid") == "thirdparty")
+            #expect(request.value(forHTTPHeaderField: "fdi-version") == "4.1")
             #expect(request.value(forHTTPHeaderField: "st-auth-mode") == "header")
             #expect(response.sessionTokens == SuperTokensSessionTokens(
                 accessToken: "apple-access-token",
@@ -145,6 +232,7 @@ import Testing
             let body = try #require(ThirdPartySignInURLProtocol.lastRequestBody)
             let json = try JSONSerialization.jsonObject(with: body) as? [String: Any]
             #expect(json?["thirdPartyId"] as? String == "apple")
+            #expect(json?["shouldTryLinkingWithSessionUser"] as? Bool == false)
             #expect(json?["clientType"] as? String == "native-apple-client")
             #expect(json?["oAuthTokens"] == nil)
 
@@ -384,7 +472,11 @@ private final class ThirdPartySignInURLProtocol: URLProtocol {
 
     static var responseBody = Data()
     static var responseStatusCode = 200
-    static var responseHeaders = ["Content-Type": "application/json"]
+    private static let defaultResponseHeaders = [
+        "Content-Type": "application/json",
+        "st-access-token": "google-access-token"
+    ]
+    static var responseHeaders = defaultResponseHeaders
 
     static var lastRequest: URLRequest? {
         lock.withLock { _lastRequest }
@@ -400,7 +492,7 @@ private final class ThirdPartySignInURLProtocol: URLProtocol {
             _lastRequestBody = nil
             responseBody = Data()
             responseStatusCode = 200
-            responseHeaders = ["Content-Type": "application/json"]
+            responseHeaders = defaultResponseHeaders
         }
     }
 

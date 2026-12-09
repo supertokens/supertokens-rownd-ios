@@ -145,10 +145,10 @@ import Testing
             #expect(recorder.steps == [
                 "hub-completing",
                 "exchange",
+                "adopt",
                 "hub-success",
                 "wait",
                 "dismiss",
-                "adopt",
                 "sync-auth",
                 "discard",
                 "hub-error"
@@ -264,11 +264,11 @@ import Testing
                 "permit-invalidated",
                 "permit-captured",
                 "exchange",
+                "adopt",
                 "hub-success",
                 "wait",
                 "hub-dismiss-started",
                 "hub-dismissed",
-                "adopt",
                 "sync-auth",
                 "sign-in-completed"
             ])
@@ -338,8 +338,6 @@ import Testing
 
             #expect(recorder.steps == [
                 "hub-completing",
-                "hub-success",
-                "dismiss",
                 "adopt",
                 "hub-error"
             ])
@@ -362,6 +360,10 @@ import Testing
             Rownd.displayHubHandler = { _, options in
                 guard let options = options as? RowndSignInJsOptions,
                       let loginStep = options.loginStep else { return }
+                if loginStep == .error {
+                    #expect(options.signInType == .apple)
+                    #expect(options.errorKind == .disconnectedMethod)
+                }
                 recorder.append("hub-\(loginStep.rawValue)")
             }
             await MainActor.run {
@@ -374,7 +376,7 @@ import Testing
             coordinator.signInWithApple = { _, _, _ in
                 throw SuperTokensSignInUpRefusedError(
                     status: "SIGN_IN_UP_NOT_ALLOWED",
-                    reason: "Cannot sign in / up due to security reasons."
+                    reason: "SIGN_IN_METHOD_DISCONNECTED"
                 )
             }
             coordinator.onAdopt = { Issue.record("A refused signinup must not adopt a session") }
@@ -405,7 +407,7 @@ import Testing
             #expect(events.events.map(\.event) == [.signInFailed])
             let data = try #require(events.events.first?.data)
             #expect(data["reason"]??.value as? String == "SIGN_IN_UP_NOT_ALLOWED")
-            #expect(data["message"]??.value as? String == "Cannot sign in / up due to security reasons.")
+            #expect(data["message"]??.value as? String == "SIGN_IN_METHOD_DISCONNECTED")
             #expect(data["method"]??.value as? String == SignInType.apple.rawValue)
             await MainActor.run {
                 store.dispatch(SetAppConfig(payload: originalAppConfig))
@@ -792,8 +794,6 @@ import Testing
 
             #expect(recorder.steps == [
                 "hub-completing",
-                "hub-success",
-                "dismiss",
                 "adopt-start",
                 "adopt-finish"
             ])
@@ -962,8 +962,6 @@ import Testing
 
             #expect(recorder.steps == [
                 "hub-completing",
-                "hub-success",
-                "dismiss",
                 "adopt-start",
                 "hub-completing",
                 "adopt-finish",
@@ -1127,6 +1125,7 @@ import Testing
             #expect(recorder.steps == [
                 "hub-completing",
                 "exchange",
+                "adopt",
                 "hub-success",
                 "hub-completing"
             ])
@@ -2666,7 +2665,7 @@ private final class AppleSignInStepRecorder: @unchecked Sendable {
 private final class EntryPointRecordingAppleCoordinator: AppleSignUpCoordinator, @unchecked Sendable {
     private(set) var emitsSignInStarted: [Bool] = []
 
-    override func signIn(_ intent: RowndSignInIntent?, emitsSignInStarted: Bool) {
+    override func signIn(_ intent: RowndSignInIntent?, emitsSignInStarted: Bool, purpose: NativeSignInPurpose?) {
         self.emitsSignInStarted.append(emitsSignInStarted)
     }
 }

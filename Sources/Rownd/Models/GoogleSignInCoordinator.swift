@@ -16,6 +16,7 @@ class GoogleSignInCoordinator: NSObject {
         let id: UUID
         let continuation: EmailChangeContinuation.AuthenticationContext?
         let permit: SuperTokensSessionBridge.AuthOperationPermit
+        let purpose: NativeSignInPurpose?
     }
     @MainActor private var currentAttemptID: UUID?
     var parent: Rownd
@@ -65,7 +66,7 @@ class GoogleSignInCoordinator: NSObject {
     }
 
     /// Sign in funciton for customer-provided web views
-    func signIn(webViewId: String, intent: RowndSignInIntent?, hint: String?) -> Void {
+    func signIn(webViewId: String, intent: RowndSignInIntent?, hint: String?, purpose: NativeSignInPurpose? = nil) -> Void {
         let googleConfig = Context.currentContext.store.state.appConfig.config?.hub?.auth?.signInMethods?.google
 
         guard let iosClientId = googleConfig?.iosClientId, let serverClientId = googleConfig?.serverClientId else {
@@ -84,7 +85,7 @@ class GoogleSignInCoordinator: NSObject {
             }
             // The Hub in the customer web view has already dispatched its own start event.
             Rownd.emailChangeContinuation.clear()
-            let attemptID = beginAttempt(emitsSignInStarted: false)
+            let attemptID = beginAttempt(emitsSignInStarted: false, purpose: purpose)
 
             do {
                 let result = try await GIDSignIn.sharedInstance.signIn(
@@ -111,8 +112,13 @@ class GoogleSignInCoordinator: NSObject {
         evaluateCustomerWebViewJavaScript(webViewId, "window.rownd.requestSignIn({ 'login_step': 'completing' });")
 
         do {
-            let signInResponse = try await signInWithGoogle(idToken, .ordinary)
-            guard await syncAuthState(), let accessToken = await currentAccessToken() else {
+            let context = try await SuperTokensThirdPartySignInClient.ExchangeContext.resolve(
+                continuingEmailChange: false,
+                purpose: attemptID.purpose
+            )
+            guard isCurrentAttempt(attemptID) else { return }
+            let signInResponse = try await signInWithGoogle(idToken, context)
+            guard let accessToken = await synchronizedAccessToken(expected: signInResponse.expectedAccessToken) else {
                 failSignIn(Self.authSyncFailure, attemptID: attemptID, webViewId: webViewId)
                 return
             }
@@ -158,7 +164,7 @@ class GoogleSignInCoordinator: NSObject {
         }
     }
 
-    func signIn(_ intent: RowndSignInIntent?, hint: String?, emitsSignInStarted: Bool) async {
+    func signIn(_ intent: RowndSignInIntent?, hint: String?, emitsSignInStarted: Bool, purpose: NativeSignInPurpose? = nil) async {
         let googleConfig = Context.currentContext.store.state.appConfig.config?.hub?.auth?.signInMethods?.google
         guard googleConfig?.enabled == true, let googleConfig = googleConfig else {
             logger.error("Google sign-in is not enabled in the backend app config. Expected /plugin/rownd/app-config to include config.hub.auth.sign_in_methods.google.enabled=true.")
@@ -195,7 +201,7 @@ class GoogleSignInCoordinator: NSObject {
                 defaultSignInFlow()
                 return
             }
-            let attemptID = beginAttempt(emitsSignInStarted: emitsSignInStarted)
+            let attemptID = beginAttempt(emitsSignInStarted: emitsSignInStarted, purpose: purpose)
 
             do {
                 let result = try await GIDSignIn.sharedInstance.signIn(
@@ -218,7 +224,7 @@ class GoogleSignInCoordinator: NSObject {
     }
 
     /// Starts a Google attempt that supersedes any earlier one; only direct SDK calls emit `signInStarted`.
-    @MainActor func beginAttempt(emitsSignInStarted: Bool) -> Attempt {
+    @MainActor func beginAttempt(emitsSignInStarted: Bool, purpose: NativeSignInPurpose? = nil) -> Attempt {
         if emitsSignInStarted { Rownd.emailChangeContinuation.clear() }
         let attemptID = UUID()
         currentAttemptID = attemptID
@@ -228,7 +234,7 @@ class GoogleSignInCoordinator: NSObject {
         if emitsSignInStarted {
             emitEvent(.signInStarted(method: .google))
         }
-        return Attempt(id: attemptID, continuation: continuation, permit: SuperTokensSessionBridge.captureAuthOperationPermit())
+        return Attempt(id: attemptID, continuation: continuation, permit: SuperTokensSessionBridge.captureAuthOperationPermit(), purpose: purpose)
     }
 
     @MainActor func completeSignIn(idToken: String, intent: RowndSignInIntent?, attemptID: Attempt) async {
@@ -249,8 +255,12 @@ class GoogleSignInCoordinator: NSObject {
         )
 
         do {
-            let signInResponse = try await signInWithGoogle(idToken, continuation == nil ? .ordinary : .emailChange)
-            let synced: Bool
+            let context = try await SuperTokensThirdPartySignInClient.ExchangeContext.resolve(
+                continuingEmailChange: continuation != nil,
+                purpose: attemptID.purpose
+            )
+            guard isCurrentAttempt(attemptID) else { return }
+            let signInResponse = try await signInWithGoogle(idToken, context)
             if let continuation {
                 let canComplete: @MainActor () -> Bool = {
                     self.isCurrentAttempt(attemptID) && Rownd.isNativeHubRequestActive(hubRequestID)
@@ -265,17 +275,13 @@ class GoogleSignInCoordinator: NSObject {
                     return
                 }
                 guard canComplete() else { _ = await discardSessionIfCurrent(identity); return }
-                synced = await syncContinuationAuthState(identity, canComplete)
+                let synced = await syncContinuationAuthState(identity, canComplete)
                 guard synced, canComplete() else {
                     _ = await discardSessionIfCurrent(identity)
                     if canComplete() { failSignIn(Self.authSyncFailure, attemptID: attemptID, hubRequestID: hubRequestID) }
                     return
                 }
-            } else {
-                synced = await syncAuthState()
-            }
-            let hasSession = continuation != nil ? synced : await currentAccessToken() != nil
-            guard synced, hasSession else {
+            } else if await synchronizedAccessToken(expected: signInResponse.expectedAccessToken) == nil {
                 failSignIn(Self.authSyncFailure, attemptID: attemptID, hubRequestID: hubRequestID)
                 return
             }
@@ -317,6 +323,17 @@ class GoogleSignInCoordinator: NSObject {
         currentAttemptID == attemptID.id
     }
 
+    private func synchronizedAccessToken(expected: String?) async -> String? {
+        func matchesExpectedSession(_ token: String?) -> Bool {
+            guard let expected else { return true }
+            return token == expected || SuperTokensSessionBridge.tokensBelongToSameSession(token, expected)
+        }
+        if expected != nil, !matchesExpectedSession(await currentAccessToken()) { return nil }
+        guard await syncAuthState(), let accessToken = await currentAccessToken(),
+              !accessToken.isEmpty, matchesExpectedSession(accessToken) else { return nil }
+        return accessToken
+    }
+
     @MainActor private func reportSignInCompleted(_ signInResponse: SuperTokensThirdPartySignInResponse) {
         dispatchSignInActions()
         emitEvent(RowndEvent(
@@ -333,7 +350,7 @@ class GoogleSignInCoordinator: NSObject {
     @MainActor private func failSignIn(_ error: Error, attemptID: Attempt, hubRequestID: UUID? = nil) {
         logger.error("Google sign-in failed. Error: \(String(describing: error))")
         guard isCurrentAttempt(attemptID) else { return }
-        let errorOptions = RowndSignInJsOptions(loginStep: .error, signInType: .google)
+        let errorOptions = RowndSignInJsOptions.nativeFailure(method: .google, error: error)
         if let hubRequestID {
             Rownd.updateSignInForNativeCompletion(jsFnOptions: errorOptions, requestID: hubRequestID)
         } else {
@@ -345,7 +362,9 @@ class GoogleSignInCoordinator: NSObject {
     @MainActor private func failSignIn(_ error: Error, attemptID: Attempt, webViewId: String) {
         logger.error("Google sign-in failed. Error: \(String(describing: error))")
         guard isCurrentAttempt(attemptID) else { return }
-        evaluateCustomerWebViewJavaScript(webViewId, "window.rownd.requestSignIn({ 'login_step': 'error', 'sign_in_type': 'google' });")
+        if let arguments = try? RowndSignInJsOptions.nativeFailure(method: .google, error: error).asJsonString() {
+            evaluateCustomerWebViewJavaScript(webViewId, "window.rownd.requestSignIn(\(arguments));")
+        }
         emitEvent(.signInFailed(method: .google, error: error))
     }
 

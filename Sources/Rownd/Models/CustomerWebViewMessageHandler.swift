@@ -43,9 +43,10 @@ enum CustomerMessagePayload: Decodable {
     struct TriggerSignInWithGoogleMessage: Codable {
         var intent: RowndSignInIntent?
         var hint: String?
+        var purpose: String?
 
         enum CodingKeys: String, CodingKey {
-            case intent, hint
+            case intent, hint, purpose
         }
     }
 }
@@ -93,7 +94,12 @@ class CustomerWebViewMessageHandler: NSObject, WKScriptMessageHandler {
                 var signInWithGoogleMessage: CustomerMessagePayload.TriggerSignInWithGoogleMessage
                 if case .triggerSignInWithGoogle(let message) = hubMessage.payload {
                     signInWithGoogleMessage = message
-                    Rownd.googleSignInCoordinator.signIn(webViewId: self.webViewId, intent: signInWithGoogleMessage.intent, hint: signInWithGoogleMessage.hint)
+                    Rownd.googleSignInCoordinator.signIn(
+                        webViewId: self.webViewId,
+                        intent: signInWithGoogleMessage.intent,
+                        hint: signInWithGoogleMessage.hint,
+                        purpose: signInWithGoogleMessage.purpose.flatMap(NativeSignInPurpose.init(rawValue:))
+                    )
                 } else {
                     logger.error("[Managed WebView (\(self.webViewId))] Failed to decode message payload \(String(describing: hubMessage.payload))")
                 }

@@ -324,13 +324,18 @@ public class Rownd: NSObject {
         case .email:
             requestSignIn(determineSignInOptions(signInOptions, signInType: SignInType.email))
         case .appleId:
-            appleSignUpCoordinator.signIn(signInOptions?.intent, emitsSignInStarted: !initiatedByHub)
+            appleSignUpCoordinator.signIn(
+                signInOptions?.intent,
+                emitsSignInStarted: !initiatedByHub,
+                purpose: signInOptions?.nativePurpose
+            )
         case .googleId:
             Task {
                 await googleSignInCoordinator.signIn(
                     signInOptions?.intent,
                     hint: signInOptions?.hint,
-                    emitsSignInStarted: !initiatedByHub
+                    emitsSignInStarted: !initiatedByHub,
+                    purpose: signInOptions?.nativePurpose
                 )
                 completion?()
             }
@@ -1031,6 +1036,7 @@ public struct RowndSignInOptions: Encodable {
     public var intent: RowndSignInIntent?
     public var hint: String?
     internal var signInType: SignInType?
+    internal var nativePurpose: NativeSignInPurpose?
 
     public var title: String?
     public var subtitle: String?
@@ -1065,6 +1071,15 @@ internal enum RowndSignInLoginStep: String, Codable {
     case error = "error"
 }
 
+internal enum NativeSignInPurpose: String {
+    case connectAccount = "connect_account"
+}
+
+internal enum RowndSignInErrorKind: String, Encodable {
+    case disconnectedMethod = "disconnected-method"
+    case accountReview = "account-review"
+}
+
 internal struct RowndSignInJsOptions: Encodable {
     public var token: String?
     public var loginStep: RowndSignInLoginStep?
@@ -1074,6 +1089,7 @@ internal struct RowndSignInJsOptions: Encodable {
     public var signInType: SignInType?
     public var challengeId: String?
     public var userIdentifier: String?
+    var errorKind: RowndSignInErrorKind?
 
     enum CodingKeys: String, CodingKey {
         case token, intent
@@ -1083,6 +1099,15 @@ internal struct RowndSignInJsOptions: Encodable {
         case signInType = "sign_in_type"
         case challengeId = "request_id"
         case userIdentifier = "identifier"
+        case errorKind = "error_kind"
+    }
+
+    static func nativeFailure(method: SignInType, error: Error) -> Self {
+        Self(
+            loginStep: .error,
+            signInType: method,
+            errorKind: (error as? SuperTokensSignInUpRefusedError)?.hubErrorKind
+        )
     }
 }
 
