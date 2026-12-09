@@ -8,6 +8,7 @@ struct SuperTokensThirdPartySignInRequest: Encodable {
     let redirectURIInfo: RedirectURIInfo?
     var intent: String? = nil
     let shouldTryLinkingWithSessionUser: Bool
+    var reconnect: ReconnectMarker? = nil
 
     struct OAuthTokens: Encodable {
         let idToken: String
@@ -52,6 +53,25 @@ struct SuperTokensThirdPartySignInResponse {
     }
 }
 
+private struct ReconnectResult: Decodable {
+    let user: User?
+
+    struct User: Decodable {
+        let id: String
+        let loginMethods: [LoginMethod]
+    }
+
+    struct LoginMethod: Decodable {
+        let recipeId: String?
+        let thirdParty: ThirdParty?
+        let tenantIds: [String]?
+    }
+
+    struct ThirdParty: Decodable {
+        let id: String
+    }
+}
+
 /// A signinup response that arrived with a 2xx code but a `status` other than `OK`.
 struct SuperTokensSignInUpRefusedError: Error, CustomStringConvertible {
     let status: String?
@@ -83,9 +103,20 @@ struct SuperTokensThirdPartySignInClient {
         case ordinary
         case emailChange
         case linkWithSessionUser(SuperTokensSessionBridge.SessionIdentity)
+        case reconnect(ReconnectMarker, SuperTokensSessionBridge.SessionIdentity)
 
         var linkingSession: SuperTokensSessionBridge.SessionIdentity? {
             if case .linkWithSessionUser(let session) = self { return session }
+            return nil
+        }
+
+        var reconnectMarker: ReconnectMarker? {
+            if case .reconnect(let marker, _) = self { return marker }
+            return nil
+        }
+
+        var reconnectSession: SuperTokensSessionBridge.SessionIdentity? {
+            if case .reconnect(_, let session) = self { return session }
             return nil
         }
 
@@ -137,10 +168,12 @@ struct SuperTokensThirdPartySignInClient {
                 oAuthTokens: .init(idToken: idToken),
                 redirectURIInfo: nil,
                 intent: continuingEmailChange ? "sign_in" : nil,
-                shouldTryLinkingWithSessionUser: context.linkingSession != nil
+                shouldTryLinkingWithSessionUser: context.linkingSession != nil || context.reconnectMarker != nil,
+                reconnect: context.reconnectMarker
             ),
             using: continuingEmailChange ? appleSession : session,
-            usesHeaderAuthMode: continuingEmailChange
+            usesHeaderAuthMode: continuingEmailChange,
+            reconnectSession: context.reconnectSession
         )
         return SuperTokensThirdPartySignInResponse(
             status: result.body.status,
@@ -166,14 +199,18 @@ struct SuperTokensThirdPartySignInClient {
                     redirectURIQueryParams: ["code": authorizationCode]
                 ),
                 intent: context == .emailChange ? "sign_in" : nil,
-                shouldTryLinkingWithSessionUser: context.linkingSession != nil
+                shouldTryLinkingWithSessionUser: context.linkingSession != nil || context.reconnectMarker != nil,
+                reconnect: context.reconnectMarker
             ),
             using: appleSession,
             usesHeaderAuthMode: true,
-            accessToken: context.linkingSession?.accessToken
+            accessToken: (context.reconnectSession ?? context.linkingSession)?.accessToken,
+            reconnectSession: context.reconnectSession
         )
         let tokens: SuperTokensSessionTokens?
-        if let linkingSession = context.linkingSession {
+        if context.reconnectMarker != nil {
+            tokens = nil
+        } else if let linkingSession = context.linkingSession {
             tokens = try Self.linkedSessionTokens(from: result.response, keeping: linkingSession)
         } else {
             tokens = try Self.sessionTokens(from: result.response)
@@ -189,8 +226,12 @@ struct SuperTokensThirdPartySignInClient {
         _ body: SuperTokensThirdPartySignInRequest,
         using session: URLSession,
         usesHeaderAuthMode: Bool,
-        accessToken: String? = nil
+        accessToken: String? = nil,
+        reconnectSession: SuperTokensSessionBridge.SessionIdentity? = nil
     ) async throws -> (body: SuperTokensThirdPartySignInResponse.Body, response: HTTPURLResponse) {
+        if let marker = body.reconnect, marker.expectedUserId != reconnectSession?.stable.userId {
+            throw ReconnectError.accountChanged
+        }
         let supertokens = apiDomainOverride == nil || apiBasePathOverride == nil ? try Rownd.requireSuperTokensConfig() : nil
         let apiDomain = apiDomainOverride ?? supertokens!.apiDomain
         let apiBasePath = apiBasePathOverride ?? supertokens!.apiBasePath
@@ -226,7 +267,11 @@ struct SuperTokensThirdPartySignInClient {
             throw RowndError("SuperTokens signinup returned a non-HTTP response")
         }
 
+        if body.reconnect != nil, httpResponse.statusCode == 401 {
+            throw ReconnectError.unauthorized
+        }
         guard (200..<300).contains(httpResponse.statusCode) else {
+            if body.reconnect != nil { throw ReconnectError.httpFailure(httpResponse.statusCode) }
             throw RowndError("SuperTokens signinup failed with status code \(httpResponse.statusCode)")
         }
 
@@ -234,6 +279,20 @@ struct SuperTokensThirdPartySignInClient {
         // FDI reports refusals such as SIGN_IN_UP_NOT_ALLOWED with HTTP 200, and a missing status is treated the same way.
         guard decodedBody.status == "OK" else {
             throw SuperTokensSignInUpRefusedError(status: decodedBody.status, reason: decodedBody.reason)
+        }
+
+        if let marker = body.reconnect {
+            guard let user = (try? JSONDecoder().decode(ReconnectResult.self, from: data))?.user else {
+                throw ReconnectError.unverifiedResult
+            }
+            guard user.id == marker.expectedUserId else { throw ReconnectError.accountChanged }
+            guard let tenant = reconnectSession?.stable.tenantId,
+                  user.loginMethods.contains(where: {
+                      $0.recipeId == "thirdparty" && $0.thirdParty?.id == body.thirdPartyId
+                          && $0.tenantIds?.contains(tenant) == true
+                  }) else {
+                throw ReconnectError.unverifiedResult
+            }
         }
 
         return (decodedBody, httpResponse)

@@ -50,6 +50,7 @@ class AppleSignUpCoordinator: NSObject {
     @MainActor private var authorizationOperations: [ObjectIdentifier: UUID] = [:]
     @MainActor private var authOperationPermits: [UUID: SuperTokensSessionBridge.AuthOperationPermit] = [:]
     @MainActor private var purpose: NativeSignInPurpose?
+    @MainActor private var reconnectOperation: NativeSignInReconnect?
     var parent: Rownd?
     var intent: RowndSignInIntent?
     var cancellables = Set<AnyCancellable>()
@@ -150,9 +151,19 @@ class AppleSignUpCoordinator: NSObject {
         }
     }
 
-    @MainActor private func signInOnMainActor(_ intent: RowndSignInIntent?, emitsSignInStarted: Bool, purpose: NativeSignInPurpose?) {
+    @MainActor func reconnect(_ operation: NativeSignInReconnect) {
+        signInOnMainActor(nil, emitsSignInStarted: false, purpose: nil, reconnect: operation)
+    }
+
+    @MainActor private func signInOnMainActor(
+        _ intent: RowndSignInIntent?,
+        emitsSignInStarted: Bool,
+        purpose: NativeSignInPurpose?,
+        reconnect: NativeSignInReconnect? = nil
+    ) {
         self.intent = intent
         self.purpose = purpose
+        self.reconnectOperation = reconnect
         // Create an object of the ASAuthorizationAppleIDProvider
         let appleIDProvider = ASAuthorizationAppleIDProvider()
         // Create a request
@@ -167,7 +178,8 @@ class AppleSignUpCoordinator: NSObject {
         authorizationController.delegate = authorizationDelegate
         registerAuthorizationOperation(
             controllerID: ObjectIdentifier(authorizationController),
-            emitsSignInStarted: emitsSignInStarted
+            emitsSignInStarted: emitsSignInStarted,
+            reconnecting: reconnect != nil
         )
         authorizationController.performRequests()
     }
@@ -177,6 +189,29 @@ class AppleSignUpCoordinator: NSObject {
         authorization: ASAuthorization
     ) {
         guard let operationID = consumeAuthorizationOperation(controllerID: controllerID) else { return }
+
+        if let reconnect = reconnectOperation {
+            reconnectOperation = nil
+            guard let credential = authorization.credential as? ASAuthorizationAppleIDCredential,
+                  let code = credential.authorizationCode.flatMap({ String(data: $0, encoding: .utf8) }),
+                  !code.isEmpty else {
+                reconnect.finish(.incomplete)
+                return
+            }
+            let task = Task {
+                guard reconnect.isActive(), self.isCurrentOperation(operationID) else { return }
+                guard let clientType = await self.resolveAppleClientType() else {
+                    if self.isCurrentOperation(operationID) { reconnect.finish(.unavailable) }
+                    return
+                }
+                guard self.isCurrentOperation(operationID) else { return }
+                await reconnect.exchange { current in
+                    _ = try await self.signInWithApple(code, clientType, .reconnect(reconnect.marker, current))
+                }
+            }
+            setCompletionTask(task, for: operationID)
+            return
+        }
 
         switch authorization.credential {
         case let appleIDCredential as ASAuthorizationAppleIDCredential:
@@ -535,6 +570,7 @@ class AppleSignUpCoordinator: NSObject {
     }
 
     @MainActor private func beginOperation() -> UUID {
+        reconnectOperation = nil
         completionTask?.cancel()
         invalidateAuthOperationPermits()
         let previousHubRequestID = currentHubRequestID
@@ -553,11 +589,12 @@ class AppleSignUpCoordinator: NSObject {
     @discardableResult
     @MainActor func registerAuthorizationOperation(
         controllerID: ObjectIdentifier,
-        emitsSignInStarted: Bool = false
+        emitsSignInStarted: Bool = false,
+        reconnecting: Bool = false
     ) -> UUID {
         if emitsSignInStarted { Rownd.emailChangeContinuation.clear() }
         completionTask?.cancel()
-        invalidateAuthOperationPermits()
+        if !reconnecting { invalidateAuthOperationPermits() }
         let previousHubRequestID = currentHubRequestID
         let operationID = UUID()
         currentOperationID = operationID
@@ -576,6 +613,7 @@ class AppleSignUpCoordinator: NSObject {
     }
 
     @MainActor func cancelCurrentOperation() {
+        reconnectOperation = nil
         completionTask?.cancel()
         invalidateAuthOperationPermits()
         let previousHubRequestID = currentHubRequestID
@@ -904,6 +942,12 @@ class AppleSignUpCoordinator: NSObject {
         error: Error
     ) {
         guard consumeAuthorizationOperation(controllerID: controllerID) != nil else { return }
+
+        if let reconnect = reconnectOperation {
+            reconnectOperation = nil
+            reconnect.finish(ReconnectNotice(error: error))
+            return
+        }
 
         // If there is any error will get it here
         logger.error("Apple sign-in authorization failed")

@@ -61,6 +61,67 @@ import AnyCodable
         }
     }
 
+    @Test(arguments: NativeSignInReconnect.Provider.allCases, [true, false])
+    func reconnectPreservesInstalledSession(provider: NativeSignInReconnect.Provider, succeeds: Bool) async throws {
+        let providerId = provider.rawValue
+        let body = succeeds
+            ? #"{"status":"OK","user":{"id":"owner","loginMethods":[{"recipeId":"thirdparty","tenantIds":["team"],"thirdParty":{"id":"\#(providerId)"}}]}}"#
+            : #"{"status":"SIGN_IN_UP_NOT_ALLOWED","reason":"SIGN_IN_METHOD_REAUTHENTICATION_REQUIRED"}"#
+        let expires = Date(timeIntervalSinceNow: 3600).timeIntervalSince1970
+        let replacement = generateJwt(expires: expires, sessionHandle: "another-session", userId: "other", tenantId: "team")
+        try await withLocalSignOutServerSession(respond: { _ in
+            var headers = ["Content-Type": "application/json"]
+            if provider == .apple {
+                headers["st-access-token"] = replacement
+                headers["st-refresh-token"] = "different-refresh"
+                headers["front-token"] = SuperTokensSessionBridge.buildFrontToken(from: replacement)
+            }
+            return .init(headers: headers, body: body)
+        }) { server in
+            let access = generateJwt(expires: expires, sessionHandle: "kept", userId: "owner", tenantId: "team")
+            let front = SuperTokensSessionBridge.buildFrontToken(from: access)
+            #expect(SuperTokens.installSession(
+                accessToken: access, refreshToken: "original-refresh", frontToken: front, antiCSRFToken: "original-csrf"
+            ))
+            let identity = try #require(await SuperTokensSessionBridge.currentSessionIdentity())
+            let marker = try #require(ReconnectMarker(methodId: "method", expectedUserId: "owner"))
+            let client = SuperTokensThirdPartySignInClient(
+                apiDomain: server.baseURL.absoluteString, apiBasePath: "/auth"
+            )
+            let notice = await Self.exchangeReconnect(provider, marker: marker, identity: identity, client: client)
+
+            let request = try await server.nextRequest()
+            #expect(request.path == "/auth/signinup")
+            #expect(request.headers["authorization"] == "Bearer \(access)")
+            #expect(request.headers["st-auth-mode"] == "header")
+            #expect(notice == (succeeds ? .reconnected : ReconnectNotice(reason: "SIGN_IN_METHOD_REAUTHENTICATION_REQUIRED")))
+            #expect(await SuperTokensSessionBridge.currentSessionIdentity() == identity)
+            #expect(SuperTokensSessionBridge.getRefreshToken() == "original-refresh")
+            #expect(SuperTokensSessionBridge.getFrontToken() == front)
+            #expect(SuperTokensSessionBridge.getAntiCSRF() == "original-csrf")
+        }
+    }
+
+    @MainActor private static func exchangeReconnect(
+        _ provider: NativeSignInReconnect.Provider,
+        marker: ReconnectMarker,
+        identity: SuperTokensSessionBridge.SessionIdentity,
+        client: SuperTokensThirdPartySignInClient
+    ) async -> ReconnectNotice? {
+        var notice: ReconnectNotice?
+        let operation = NativeSignInReconnect(
+            provider: provider, marker: marker, session: identity, isActive: { true }, finish: { notice = $0 }
+        )
+        await operation.exchange { current in
+            let context = SuperTokensThirdPartySignInClient.ExchangeContext.reconnect(marker, current)
+            switch provider {
+            case .apple: _ = try await client.signInWithApple(authorizationCode: "code", clientType: "ios", context: context)
+            case .google: _ = try await client.signInWithGoogle(idToken: "proof", context: context)
+            }
+        }
+        return notice
+    }
+
     @Test func hubBootstrapRejectsPermitInvalidatedByLogout() async throws {
         try await withMockedSuperTokensSession {
             let permit = SuperTokensSessionBridge.captureAuthOperationPermit()
@@ -3361,10 +3422,11 @@ import AnyCodable
     }
 
     private func withLocalSignOutServerSession(
+        respond: @escaping @Sendable (LocalHTTPServer.CapturedRequest) async -> LocalHTTPServer.Response = { _ in .init() },
         _ operation: @escaping (LocalHTTPServer) async throws -> Void
     ) async throws {
         try await withGlobalTestLock {
-            let server = try await LocalHTTPServer.start()
+            let server = try await LocalHTTPServer.start(respond: respond)
             let originalSuperTokensConfig = Rownd.config.supertokens
             let originalIsSuperTokensInitialized = Rownd.isSuperTokensInitialized
 

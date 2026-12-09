@@ -27,6 +27,7 @@ public class Rownd: NSObject {
         inst)
     @MainActor private var _bottomSheetController: BottomSheetViewController?
     @MainActor private var activeHubRequestID: UUID?
+    @MainActor private var nativeReconnectID: UUID?
     @MainActor private var presentedHubRequestID: UUID?
     @MainActor private var dismissingHubRequestID: UUID?
     @MainActor private var pendingHubRequest: HubPresentationRequest?
@@ -543,6 +544,48 @@ public class Rownd: NSObject {
 
     public static func manageAccount() {
         inst.displayHub(.manageAccount)
+    }
+
+    @MainActor static func reconnectSignInMethod(
+        _ provider: NativeSignInReconnect.Provider,
+        marker: ReconnectMarker?,
+        requestID: UUID
+    ) async {
+        guard isNativeHubRequestActive(requestID), inst.nativeReconnectID != requestID,
+              inst.dismissingHubRequestID == nil,
+              !isSigningOut else { return }
+        inst.nativeReconnectID = requestID
+        let permit = SuperTokensSessionBridge.captureAuthOperationPermit()
+
+        func isActive() -> Bool {
+            inst.nativeReconnectID == requestID && isNativeHubRequestActive(requestID)
+                && inst.dismissingHubRequestID == nil && !isSigningOut
+                && SuperTokensSessionBridge.isAuthOperationPermitValid(permit)
+        }
+
+        func finish(_ notice: ReconnectNotice) {
+            guard isActive() else { return }
+            inst.nativeReconnectID = nil
+            if notice.succeeded { Context.currentContext.store.dispatch(UserData.fetch()) }
+            inst.displayHubOnMainActor(.manageAccount, jsFnOptions: notice, requestID: UUID())
+            RowndEventEmitter.emit(.signInMethodReconnect(provider: provider, notice: notice))
+        }
+
+        guard let marker else { finish(.invalidRequest); return }
+        guard let session = await SuperTokensSessionBridge.currentSessionIdentity() else {
+            finish(.sessionExpired)
+            return
+        }
+        guard isActive() else { return }
+        guard session.stable.userId == marker.expectedUserId else { finish(.accountChanged); return }
+
+        let operation = NativeSignInReconnect(
+            provider: provider, marker: marker, session: session, isActive: isActive, finish: finish
+        )
+        switch provider {
+        case .google: await googleSignInCoordinator.reconnect(operation)
+        case .apple: appleSignUpCoordinator.reconnect(operation)
+        }
     }
 
     /// Registers a `WKWebView` instance with Rownd, injecting JavaScript bindings and

@@ -415,6 +415,14 @@ internal enum SuperTokensSessionBridge {
         await attemptRefresh(refreshSession: SuperTokens.attemptRefreshingSession)
     }
 
+    static func refreshForReconnect(keeping identity: SessionIdentity) async {
+        await onSessionQueue {
+            guard sessionGeneration == identity.generation,
+                  storage().get(accessTokenStorageKey) == identity.accessToken else { return }
+            _ = try? SuperTokens.attemptRefreshingSession()
+        }
+    }
+
     static func attemptRefresh(refreshSession: @escaping () throws -> Bool) async -> Bool {
         await onSessionQueue {
             let previousAccessToken = SuperTokens.getAccessToken()

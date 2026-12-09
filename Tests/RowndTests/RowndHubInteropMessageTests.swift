@@ -4,6 +4,40 @@ import Foundation
 @testable import Rownd
 
 @Suite(.serialized) struct RowndHubInteropMessageTests {
+    @Test func nativeReconnectLaunchOptionsAndProviderMessages() throws {
+        var config = RowndConfig()
+        config.supertokens = .init(appName: "Example", apiDomain: "https://auth.example.com")
+        let launch = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(config)) as? [String: Any])
+        #expect(launch["native_capabilities"] as? [String] == ["google_reconnect", "apple_reconnect"])
+
+        for provider in NativeSignInReconnect.Provider.allCases {
+            let message = try RowndHubInteropMessage.fromJson(
+                message: #"{"type":"trigger_sign_in_with_\#(provider.rawValue)","payload":{"purpose":"reconnect","method_id":"method","expected_user_id":"owner"}}"#
+            )
+            switch message.payload {
+            case .triggerSignInWithGoogle(let payload):
+                #expect(provider == .google)
+                #expect(payload.purpose == "reconnect" && payload.methodId == "method" && payload.expectedUserId == "owner")
+            case .triggerSignInWithApple(let payload):
+                #expect(provider == .apple)
+                #expect(payload.purpose == "reconnect" && payload.methodId == "method" && payload.expectedUserId == "owner")
+            default:
+                Issue.record("Expected a provider reconnect message")
+            }
+        }
+        #expect(ReconnectMarker(methodId: " ", expectedUserId: "owner") == nil)
+        #expect(ReconnectMarker(methodId: "method", expectedUserId: nil) == nil)
+    }
+
+    @Test func reconnectReportsManageAccountSuccessWithoutSignInEvent() throws {
+        let notice = ReconnectNotice.reconnected
+        let options = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(notice)) as? [String: String])
+        #expect(options == ["sign_in_method_notice": "reconnected"])
+        let event = RowndEvent.signInMethodReconnect(provider: .apple, notice: notice)
+        #expect(event.event == .signInMethodReconnected)
+        #expect(event.data?["provider"]??.value as? String == "apple")
+    }
+
     @Test func connectAccountPurposeSurvivesNativeProviderMessages() throws {
         let google = try RowndHubInteropMessage.fromJson(
             message: #"{"type":"trigger_sign_in_with_google","payload":{"purpose":"connect_account"}}"#
