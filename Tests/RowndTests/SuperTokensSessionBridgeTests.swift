@@ -92,7 +92,7 @@ import AnyCodable
             #expect(request.path == "/auth/team/signinup")
             #expect(request.headers["authorization"] == "Bearer \(access)")
             #expect(request.headers["st-auth-mode"] == "header")
-            #expect(notice == (succeeds ? .reconnected : ReconnectNotice(reason: "SIGN_IN_METHOD_REAUTHENTICATION_REQUIRED")))
+            #expect(notice == (succeeds ? .reconnected : ReconnectOutcome(reason: "SIGN_IN_METHOD_REAUTHENTICATION_REQUIRED")))
             #expect(await SuperTokensSessionBridge.currentSessionIdentity() == identity)
             #expect(SuperTokensSessionBridge.getRefreshToken() == "original-refresh")
             #expect(SuperTokensSessionBridge.getFrontToken() == front)
@@ -150,7 +150,7 @@ import AnyCodable
                 _ = try await client.signInWithGoogle(idToken: "proof", context: .reconnect(marker, identity))
                 Issue.record("Reconnect refusal was not returned")
             } catch {
-                #expect(ReconnectNotice(error: error) == .accountChanged)
+                #expect(ReconnectOutcome(error: error) == .accountChanged)
             }
             #expect(try await server.nextRequest().headers["authorization"] == "Bearer \(access)")
             #expect(await SuperTokensSessionBridge.getAccessToken() == other)
@@ -172,13 +172,89 @@ import AnyCodable
         }
     }
 
+    @Test(arguments: [true, false])
+    func reconnectRetryIsNotBlockedAfterInvalidationOrPageChange(invalidatePermit: Bool) async throws {
+        let releaseRefresh = SessionSyncGate()
+        try await withLocalSignOutServerSession(respond: { _ in
+            await releaseRefresh.wait()
+            return .init(statusCode: 401)
+        }) { server in
+            try await Self.checkReconnectRetryAfterInvalidation(
+                server: server, releaseRefresh: releaseRefresh, invalidatePermit: invalidatePermit
+            )
+        }
+    }
+
+    @MainActor private static func checkReconnectRetryAfterInvalidation(
+        server: LocalHTTPServer, releaseRefresh: SessionSyncGate, invalidatePermit: Bool
+    ) async throws {
+        let originalHandler = Rownd.displayHubHandler
+        defer { Rownd.displayHubHandler = originalHandler }
+        var notices: [String] = []
+        Rownd.displayHubHandler = { page, options in
+            if page == .manageAccount, let json = try? options?.asJsonString() { notices.append(json) }
+        }
+        let access = generateJwt(expires: Date(timeIntervalSinceNow: -60).timeIntervalSince1970, sessionHandle: "held")
+        #expect(SuperTokens.installSession(
+            accessToken: access, refreshToken: "refresh", frontToken: SuperTokensSessionBridge.buildFrontToken(from: access)
+        ))
+        let requestID = UUID()
+        Rownd.requestSignInForNativeCompletion(jsFnOptions: nil, requestID: requestID)
+        let marker = try #require(ReconnectMarker(methodId: "method", expectedUserId: "1234567890"))
+        let reconnect = Task { await Rownd.reconnectSignInMethod(.google, marker: marker, requestID: requestID) }
+        do {
+            #expect(try await server.nextRequest().path == "/auth/session/refresh")
+        } catch {
+            await releaseRefresh.open()
+            await reconnect.value
+            throw error
+        }
+        if invalidatePermit {
+            SuperTokensSessionBridge.invalidateAuthOperationPermits()
+        } else {
+            Rownd.updateSignInForNativeCompletion(jsFnOptions: nil, requestID: requestID)
+        }
+        await releaseRefresh.open()
+        await reconnect.value
+        #expect(notices.isEmpty)
+        await Rownd.reconnectSignInMethod(.google, marker: nil, requestID: requestID)
+        #expect(notices.count == 1)
+        #expect(notices.first?.contains("SIGN_IN_METHOD_RECONNECT_INVALID_REQUEST") == true)
+    }
+
+    @Test func reconnectReportsTransientRefreshFailureAsRetryable() async throws {
+        try await withLocalSignOutServerSession(respond: { _ in .init(statusCode: 503, headers: [:]) }) { server in
+            try await Self.checkTransientReconnectRefreshFailure(server: server)
+        }
+    }
+
+    @MainActor private static func checkTransientReconnectRefreshFailure(server: LocalHTTPServer) async throws {
+        let originalHandler = Rownd.displayHubHandler
+        defer { Rownd.displayHubHandler = originalHandler }
+        var notice: String?
+        Rownd.displayHubHandler = { page, options in
+            if page == .manageAccount { notice = try? options?.asJsonString() }
+        }
+        let access = generateJwt(expires: Date(timeIntervalSinceNow: -60).timeIntervalSince1970, sessionHandle: "held")
+        #expect(SuperTokens.installSession(
+            accessToken: access, refreshToken: "refresh", frontToken: SuperTokensSessionBridge.buildFrontToken(from: access)
+        ))
+        let requestID = UUID()
+        Rownd.requestSignInForNativeCompletion(jsFnOptions: nil, requestID: requestID)
+        let marker = try #require(ReconnectMarker(methodId: "method", expectedUserId: "1234567890"))
+        await Rownd.reconnectSignInMethod(.google, marker: marker, requestID: requestID)
+        #expect(try await server.nextRequest().path == "/auth/session/refresh")
+        #expect(notice?.contains("GENERAL_ERROR") == true)
+        #expect(SuperTokensSessionBridge.getRefreshToken() == "refresh")
+    }
+
     @MainActor private static func exchangeReconnect(
         _ provider: NativeSignInReconnect.Provider,
         marker: ReconnectMarker,
         identity: SuperTokensSessionBridge.SessionIdentity,
         client: SuperTokensThirdPartySignInClient
-    ) async -> ReconnectNotice? {
-        var notice: ReconnectNotice?
+    ) async -> ReconnectOutcome? {
+        var notice: ReconnectOutcome?
         let operation = NativeSignInReconnect(
             provider: provider, marker: marker, session: identity, isActive: { true }, finish: { notice = $0 }
         )

@@ -1,4 +1,6 @@
+import AuthenticationServices
 import Foundation
+import GoogleSignIn
 import SuperTokensIOS
 
 struct ReconnectMarker: Encodable, Equatable, Sendable {
@@ -28,7 +30,7 @@ enum ReconnectError: Error {
     case httpFailure(Int)
 }
 
-struct ReconnectNotice: Encodable, Equatable {
+struct ReconnectOutcome: Equatable {
     let reason: String?
 
     var succeeded: Bool { reason == nil }
@@ -65,16 +67,23 @@ struct ReconnectNotice: Encodable, Equatable {
             self = .generalError
         }
     }
+}
+
+struct ReconnectNotice: Encodable {
+    let provider: NativeSignInReconnect.Provider
+    let outcome: ReconnectOutcome
 
     enum CodingKeys: String, CodingKey {
         case notice = "sign_in_method_notice"
         case reason
+        case provider
     }
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
-        try container.encode(succeeded ? "reconnected" : "reconnect-failed", forKey: .notice)
-        try container.encodeIfPresent(reason, forKey: .reason)
+        try container.encode(outcome.succeeded ? "reconnected" : "reconnect-failed", forKey: .notice)
+        try container.encodeIfPresent(outcome.reason, forKey: .reason)
+        try container.encode(provider.rawValue, forKey: .provider)
     }
 }
 
@@ -88,7 +97,29 @@ struct NativeSignInReconnect {
     let marker: ReconnectMarker
     let session: SuperTokensSessionBridge.SessionIdentity
     let isActive: () -> Bool
-    let finish: (ReconnectNotice) -> Void
+    let finish: (ReconnectOutcome) -> Void
+    var cancel: () -> Void = {}
+
+    func handleCredentialError(_ error: Error) {
+        let cancelled = switch provider {
+        case .google: (error as? GIDSignInError)?.code == .canceled
+        case .apple: (error as? ASAuthorizationError)?.code == .canceled
+        }
+        if cancelled || error is CancellationError {
+            cancel()
+        } else {
+            finish(ReconnectOutcome(error: error))
+        }
+    }
+
+    func submitCredential(
+        _ credential: String?,
+        exchangeCredential: (String, SuperTokensSessionBridge.SessionIdentity) async throws -> Void
+    ) async {
+        guard isActive() else { return }
+        guard let credential, !credential.isEmpty else { finish(.incomplete); return }
+        await exchange { try await exchangeCredential(credential, $0) }
+    }
 
     func exchange(
         _ exchangeCredential: (SuperTokensSessionBridge.SessionIdentity) async throws -> Void,
@@ -107,7 +138,7 @@ struct NativeSignInReconnect {
             return
         }
 
-        let notice: ReconnectNotice
+        let notice: ReconnectOutcome
         do {
             try await exchangeCredential(current)
             notice = await currentToken(current) != nil ? .reconnected : .accountChanged
@@ -116,7 +147,7 @@ struct NativeSignInReconnect {
                 // Both transports bypass the interceptor; recovery must not replay provider proof.
                 await recoverSession(current)
             }
-            notice = ReconnectNotice(error: error)
+            notice = ReconnectOutcome(error: error)
         }
         if isActive() { finish(notice) }
     }

@@ -30,10 +30,10 @@ public struct RowndEvent: Codable {
 }
 
 extension RowndEvent {
-    static func signInMethodReconnect(provider: NativeSignInReconnect.Provider, notice: ReconnectNotice) -> RowndEvent {
+    static func signInMethodReconnect(provider: NativeSignInReconnect.Provider, outcome: ReconnectOutcome) -> RowndEvent {
         var data: [String: AnyCodable?] = ["provider": AnyCodable(provider.rawValue)]
-        if let reason = notice.reason { data["reason"] = AnyCodable(reason) }
-        return RowndEvent(event: notice.succeeded ? .signInMethodReconnected : .signInMethodReconnectFailed, data: data)
+        if let reason = outcome.reason { data["reason"] = AnyCodable(reason) }
+        return RowndEvent(event: outcome.succeeded ? .signInMethodReconnected : .signInMethodReconnectFailed, data: data)
     }
 
     static func signInStarted(method: SignInType) -> RowndEvent {

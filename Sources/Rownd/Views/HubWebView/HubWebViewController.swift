@@ -823,6 +823,7 @@ public class HubWebViewController: UIViewController, WKUIDelegate {
 
     func invalidate() {
         guard !isInvalidated else { return }
+        cancelReconnect()
         isInvalidated = true
         emailChangeAuthenticationContext = nil
         invalidateNativeEmailVerificationRequests()
@@ -1028,6 +1029,7 @@ extension HubWebViewController: WKScriptMessageHandler, WKNavigationDelegate {
     }
 
     public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation) {
+        cancelReconnect()
         invalidateNativeEmailVerificationRequests()
     }
 
@@ -1118,8 +1120,16 @@ extension HubWebViewController: WKScriptMessageHandler, WKNavigationDelegate {
         guard !isEmailChangePresentation, let controller = hubViewController as? HubViewController,
               controller.targetPage == .manageAccount,
               let requestID = controller.presentationRequestID else { return }
-        Task { @MainActor in
+        Task { @MainActor [weak self, weak controller] in
+            guard self?.isInvalidated == false, controller?.targetPage == .manageAccount,
+                  controller?.presentationRequestID == requestID else { return }
             await Rownd.reconnectSignInMethod(provider, marker: marker, requestID: requestID)
+        }
+    }
+
+    private func cancelReconnect() {
+        if let requestID = (hubViewController as? HubViewController)?.presentationRequestID {
+            Rownd.cancelReconnect(requestID: requestID)
         }
     }
 

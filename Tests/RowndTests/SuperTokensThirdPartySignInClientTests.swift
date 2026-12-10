@@ -81,7 +81,7 @@ import Testing
                 try await Self.reconnect(.google, client: client)
                 Issue.record("Unverified reconnect was accepted")
             } catch {
-                #expect(ReconnectNotice(error: error).reason == reason)
+                #expect(ReconnectOutcome(error: error).reason == reason)
             }
         }
     }
@@ -108,7 +108,7 @@ import Testing
                     _ = try await client.signInWithApple(authorizationCode: "proof", clientType: "ios", context: .reconnect(marker, identity))
                     Issue.record("Missing or blank reconnect tenant was accepted")
                 } catch {
-                    #expect(ReconnectNotice(error: error).reason == "SIGN_IN_METHOD_RECONNECT_INVALID_REQUEST")
+                    #expect(ReconnectOutcome(error: error).reason == "SIGN_IN_METHOD_RECONNECT_INVALID_REQUEST")
                 }
                 #expect(ThirdPartySignInURLProtocol.lastRequest == nil)
             }
@@ -134,9 +134,9 @@ import Testing
                 try await Self.reconnect(.google, client: client)
                 Issue.record("A reconnect denial was accepted")
             } catch {
-                let notice = ReconnectNotice(error: error)
+                let notice = ReconnectNotice(provider: .google, outcome: ReconnectOutcome(error: error))
                 let json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(notice)) as? [String: String])
-                #expect(json == ["sign_in_method_notice": "reconnect-failed", "reason": reason])
+                #expect(json == ["sign_in_method_notice": "reconnect-failed", "reason": reason, "provider": "google"])
             }
         }
     }
@@ -157,7 +157,7 @@ import Testing
             apiDomain: "https://auth.example.com", apiBasePath: "/auth", session: session, appleSession: session
         )
         let marker = try #require(ReconnectMarker(methodId: "method", expectedUserId: "user"))
-        var notices: [ReconnectNotice] = []
+        var notices: [ReconnectOutcome] = []
         let operation = NativeSignInReconnect(
             provider: provider, marker: marker, session: existingSession, isActive: { true }, finish: { notices.append($0) }
         )

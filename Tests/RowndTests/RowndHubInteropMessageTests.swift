@@ -30,10 +30,10 @@ import Foundation
     }
 
     @Test func reconnectReportsManageAccountSuccessWithoutSignInEvent() throws {
-        let notice = ReconnectNotice.reconnected
+        let notice = ReconnectNotice(provider: .apple, outcome: .reconnected)
         let options = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(notice)) as? [String: String])
-        #expect(options == ["sign_in_method_notice": "reconnected"])
-        let event = RowndEvent.signInMethodReconnect(provider: .apple, notice: notice)
+        #expect(options == ["sign_in_method_notice": "reconnected", "provider": "apple"])
+        let event = RowndEvent.signInMethodReconnect(provider: .apple, outcome: .reconnected)
         #expect(event.event == .signInMethodReconnected)
         #expect(event.data?["provider"]??.value as? String == "apple")
     }

@@ -81,7 +81,11 @@ public class HubViewController: UIViewController, HubViewProtocol, BottomSheetHo
     }
 
     @MainActor public func loadNewPage(targetPage: HubPageSelector, jsFnOptions: Encodable?) {
+        if targetPage != .manageAccount, let presentationRequestID {
+            Rownd.cancelReconnect(requestID: presentationRequestID)
+        }
         self.targetPage = targetPage
+        self.hubWebController.jsFunctionArgsAsJson = "{}"
 
         if targetPage == .deepLink {
             guard isViewLoaded else { return }
@@ -97,8 +101,6 @@ public class HubViewController: UIViewController, HubViewProtocol, BottomSheetHo
             } catch {
                 logger.error("Failed to encode JS options to pass to function: \(String(describing: error))")
             }
-        } else if targetPage == .manageAccount {
-            self.hubWebController.jsFunctionArgsAsJson = "{}"
         }
 
         if self.hubWebController.webView.url != nil {

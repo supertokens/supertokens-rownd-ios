@@ -79,15 +79,11 @@ class GoogleSignInCoordinator: NSObject {
         GIDSignIn.sharedInstance.configuration = GIDConfiguration(clientID: iosClientId, serverClientID: serverClientId)
         do {
             let result = try await GIDSignIn.sharedInstance.signIn(withPresenting: presenter, hint: nil)
-            guard let token = result.user.idToken?.tokenString else {
-                operation.finish(.incomplete)
-                return
-            }
-            await operation.exchange { current in
+            await operation.submitCredential(result.user.idToken?.tokenString) { token, current in
                 _ = try await self.signInWithGoogle(token, .reconnect(operation.marker, current))
             }
         } catch {
-            operation.finish(ReconnectNotice(error: error))
+            operation.handleCredentialError(error)
         }
     }
 

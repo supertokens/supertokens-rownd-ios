@@ -120,6 +120,20 @@ internal enum SuperTokensSessionBridge {
         }
     }
 
+    static func reconnectSessionIdentity() async throws -> SessionIdentity? {
+        let result: Result<SessionIdentity?, AuthenticationError> = await onSessionQueue {
+            guard let accessToken = SuperTokens.getAccessToken(),
+                  let stable = stableSessionIdentity(from: accessToken) else {
+                if SuperTokens.getRefreshToken()?.isEmpty == false {
+                    return .failure(.serverError(details: "Could not read the active session for reconnect; retry"))
+                }
+                return .success(nil)
+            }
+            return .success(SessionIdentity(accessToken: accessToken, generation: sessionGeneration, stable: stable))
+        }
+        return try result.get()
+    }
+
     static func claimCurrentSession(matching stableIdentity: StableSessionIdentity) async -> SessionIdentity? {
         await onSessionQueue {
             guard let accessToken = SuperTokens.getAccessToken(),
@@ -182,6 +196,7 @@ internal enum SuperTokensSessionBridge {
         authOperationLock.lock()
         authOperationGeneration &+= 1
         authOperationLock.unlock()
+        Task { @MainActor in Rownd.releaseInvalidatedReconnect() }
     }
 
     static func captureVerificationOwnership() -> VerificationOwnership {
@@ -205,6 +220,7 @@ internal enum SuperTokensSessionBridge {
         authOperationGeneration &+= 1
         verificationAuthEpoch &+= 1
         authOperationLock.unlock()
+        Task { @MainActor in Rownd.releaseInvalidatedReconnect() }
     }
 
     @MainActor
