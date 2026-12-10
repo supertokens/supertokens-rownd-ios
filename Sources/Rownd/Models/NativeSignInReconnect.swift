@@ -37,7 +37,7 @@ struct ReconnectOutcome: Equatable {
 
     static let reconnected = Self(reason: nil)
     static let invalidRequest = Self(reason: "SIGN_IN_METHOD_RECONNECT_INVALID_REQUEST")
-    static let unavailable = Self(reason: "SIGN_IN_METHOD_RECONNECT_UNAVAILABLE")
+    static let providerUnavailable = Self(reason: "SIGN_IN_METHOD_PROVIDER_UNAVAILABLE")
     static let accountChanged = Self(reason: "SIGN_IN_METHOD_ACCOUNT_CHANGED")
     static let sessionExpired = Self(reason: "UNAUTHORISED")
     static let incomplete = Self(reason: "SIGN_IN_METHOD_OPERATION_INCOMPLETE")

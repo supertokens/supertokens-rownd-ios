@@ -159,7 +159,7 @@ class AppleSignUpCoordinator: NSObject {
 
     @MainActor func reconnect(_ operation: NativeSignInReconnect) async -> Bool {
         guard let clientType = await resolveAppleClientType() else {
-            operation.finish(.unavailable)
+            operation.finish(.providerUnavailable)
             return false
         }
         guard operation.isActive() else { return false }

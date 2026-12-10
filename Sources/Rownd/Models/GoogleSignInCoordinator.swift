@@ -67,7 +67,7 @@ class GoogleSignInCoordinator: NSObject {
               let serverClientId = config?.serverClientId, !serverClientId.isEmpty,
               let callback = URL(string: iosClientId.split(separator: ".").reversed().joined(separator: ".") + "://"),
               UIApplication.shared.canOpenURL(callback) else {
-            operation.finish(.unavailable)
+            operation.finish(.providerUnavailable)
             return
         }
         guard var presenter = parent.getRootViewController() else {

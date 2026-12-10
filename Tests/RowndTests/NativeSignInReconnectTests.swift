@@ -33,27 +33,32 @@ import Testing
         #expect(notices == [.incomplete])
     }
 
-    @Test func appleReconnectDoesNotPresentPickerWithoutConfiguredClientType() async throws {
+    @Test(arguments: NativeSignInReconnect.Provider.allCases)
+    func missingNativeProviderConfigurationReportsProviderUnavailable(_ provider: NativeSignInReconnect.Provider) async throws {
         try await withGlobalTestLock {
-            try await checkAppleReconnectPreflight()
+            try await checkProviderPreflight(provider)
         }
     }
 
-    @MainActor private func checkAppleReconnectPreflight() async throws {
+    @MainActor private func checkProviderPreflight(_ provider: NativeSignInReconnect.Provider) async throws {
         let store = Context.currentContext.store
         let previous = store.state.appConfig
         defer { store.dispatch(SetAppConfig(payload: previous)) }
         store.dispatch(SetAppConfig(payload: AppConfigState()))
-        let coordinator = AppleSignUpCoordinator(Rownd.getInstance())
-        coordinator.fetchAppConfig = { nil }
-        coordinator.performAuthorizationRequests = { _ in
-            Issue.record("Presented Apple authorization without a client type")
-        }
         var notices: [ReconnectOutcome] = []
-        let operation = try makeOperation(.apple, finish: { notices.append($0) })
-        let presented = await coordinator.reconnect(operation)
-        #expect(!presented)
-        #expect(notices == [.unavailable])
+        let operation = try makeOperation(provider, finish: { notices.append($0) })
+        switch provider {
+        case .apple:
+            let coordinator = AppleSignUpCoordinator(Rownd.getInstance())
+            coordinator.fetchAppConfig = { nil }
+            coordinator.performAuthorizationRequests = { _ in
+                Issue.record("Presented Apple authorization without a client type")
+            }
+            #expect(!(await coordinator.reconnect(operation)))
+        case .google:
+            await GoogleSignInCoordinator(Rownd.getInstance()).reconnect(operation)
+        }
+        #expect(notices.map(\.reason) == ["SIGN_IN_METHOD_PROVIDER_UNAVAILABLE"])
     }
 
     @Test(arguments: [true, false])
