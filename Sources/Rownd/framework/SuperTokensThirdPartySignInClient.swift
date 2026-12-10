@@ -97,29 +97,11 @@ struct SuperTokensThirdPartySignInClient {
             }
         ) async throws -> Self {
             if continuingEmailChange { return .emailChange }
+            guard purpose == .connectAccount else { return .ordinary }
             guard let session = await currentSession() else {
-                if purpose == .connectAccount {
-                    throw RowndError("Connecting a sign-in method requires an active session")
-                }
-                return .ordinary
+                throw RowndError("Connecting a sign-in method requires an active session")
             }
-            if purpose == .connectAccount { return .linkWithSessionUser(session) }
-
-            let authLevel = authLevel(for: session)
-            return authLevel == .guest || authLevel == .instant ? .linkWithSessionUser(session) : .ordinary
-        }
-
-        @MainActor private static func authLevel(for session: SuperTokensSessionBridge.SessionIdentity) -> UserAuthLevel? {
-            let claims = AccessTokenDecoder.decode(session.accessToken)
-            let claim = claims?.claim(name: "https://auth.rownd.io/auth_level").string
-                ?? claims?.claim(name: "auth_level").string
-            if let claim, let level = UserAuthLevel(rawValue: claim), level != .unknown { return level }
-
-            let state = Context.currentContext.store.state
-            guard SuperTokensSessionBridge.tokensBelongToSameSession(state?.auth.accessToken, session.accessToken) else {
-                return nil
-            }
-            return state?.user.authLevel
+            return .linkWithSessionUser(session)
         }
     }
     private let apiDomainOverride: String?

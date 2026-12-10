@@ -4,9 +4,9 @@ import Testing
 @testable import Rownd
 
 @Suite(.serialized) struct SuperTokensThirdPartySignInClientTests {
-    private static func sessionToken(claims: [String: String] = [:], handle: String = "session") throws -> String {
+    private static func sessionToken(claims: [String: String]) throws -> String {
         let payload = try JSONSerialization.data(withJSONObject: [
-            "sub": "user", "sessionHandle": handle, "tId": "public"
+            "sub": "user", "sessionHandle": "session", "tId": "public"
         ].merging(claims) { _, value in value })
         let header = Data(#"{"alg":"none"}"#.utf8).urlSafeBase64EncodedString()
         return "\(header).\(payload.urlSafeBase64EncodedString()).signature"
@@ -49,8 +49,11 @@ import Testing
             configuration.protocolClasses = [ThirdPartySignInURLProtocol.self]
             let session = URLSession(configuration: configuration)
             let client = SuperTokensThirdPartySignInClient(apiDomain: "https://auth.example.com", apiBasePath: "/auth", session: session, appleSession: session)
-            if provider == "google" { _ = try await client.signInWithGoogle(idToken: "proof", context: .emailChange) }
-            else { _ = try await client.signInWithApple(authorizationCode: "proof", clientType: "ios", context: .emailChange) }
+            let context = try await SuperTokensThirdPartySignInClient.ExchangeContext.resolve(
+                continuingEmailChange: true, purpose: .connectAccount, currentSession: { Self.existingSession }
+            )
+            if provider == "google" { _ = try await client.signInWithGoogle(idToken: "proof", context: context) }
+            else { _ = try await client.signInWithApple(authorizationCode: "proof", clientType: "ios", context: context) }
             await MainActor.run { Rownd.emailChangeContinuation.clear() }
             let body = try #require(ThirdPartySignInURLProtocol.lastRequestBody)
             let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
@@ -73,7 +76,9 @@ import Testing
             let client = SuperTokensThirdPartySignInClient(
                 apiDomain: "https://auth.example.com", apiBasePath: "/auth", session: session, appleSession: session
             )
-            let context = SuperTokensThirdPartySignInClient.ExchangeContext.linkWithSessionUser(Self.existingSession)
+            let context = try await SuperTokensThirdPartySignInClient.ExchangeContext.resolve(
+                continuingEmailChange: false, purpose: .connectAccount, currentSession: { Self.existingSession }
+            )
             if provider == "google" {
                 _ = try await client.signInWithGoogle(idToken: "proof", context: context)
             } else {
@@ -90,80 +95,51 @@ import Testing
         }
     }
 
-    @Test(arguments: [UserAuthLevel.guest, .instant, .verified])
-    func exchangeContextLinksOnlyForAnonymousSessionsOrExplicitConnect(_ authLevel: UserAuthLevel) async throws {
+    @Test(arguments: ["google", "apple"], ["guest", "instant"])
+    func returningNativeSSODoesNotLinkGuestOrInstantSession(provider: String, authLevel: String) async throws {
         try await withGlobalTestLock {
-            try await Self.checkExchangeContext(authLevel)
+            try await Self.checkReturningNativeSSOFlag(provider: provider, authLevel: authLevel)
         }
     }
 
-    @Test(arguments: [
-        ("guest without profile", ["https://auth.rownd.io/auth_level": "guest", "auth_level": "verified"], .unknown, nil as String?, true),
-        ("instant without profile", ["auth_level": "instant"], .unknown, nil, true),
-        ("stale anonymous profile", [:], .guest, "previous-session", false),
-        ("token overrides matching profile", ["https://auth.rownd.io/auth_level": "verified"], .guest, "session", false)
-    ] as [(String, [String: String], UserAuthLevel, String?, Bool)])
-    func googleLinkingFlagUsesActiveSessionAuthLevel(
-        scenario: String, claims: [String: String], cachedLevel: UserAuthLevel, cachedHandle: String?, shouldLink: Bool
-    ) async throws {
-        try await withGlobalTestLock {
-            try await Self.checkGoogleLinkingFlag(claims: claims, cachedLevel: cachedLevel, cachedHandle: cachedHandle, shouldLink: shouldLink)
-        }
-    }
-
-    @MainActor private static func checkGoogleLinkingFlag(
-        claims: [String: String], cachedLevel: UserAuthLevel, cachedHandle: String?, shouldLink: Bool
-    ) async throws {
-        let store = Context.currentContext.store
-        let (originalUser, originalAuth) = (store.state.user, store.state.auth)
-        defer {
-            store.dispatch(SetUserState(payload: originalUser))
-            store.dispatch(SetAuthState(payload: originalAuth))
-        }
-        var user = originalUser
-        user.authLevel = cachedLevel
-        store.dispatch(SetUserState(payload: user))
-        store.dispatch(SetAuthState(payload: AuthState(accessToken: try cachedHandle.map { try sessionToken(handle: $0) })))
-
+    @MainActor private static func checkReturningNativeSSOFlag(provider: String, authLevel: String) async throws {
+        let claim = authLevel == "guest" ? "https://auth.rownd.io/auth_level" : "auth_level"
         let session = SuperTokensSessionBridge.SessionIdentity(
-            accessToken: try sessionToken(claims: claims), generation: 1, stable: existingSession.stable
+            accessToken: try sessionToken(claims: [claim: authLevel]), generation: 1, stable: existingSession.stable
         )
         let context = try await SuperTokensThirdPartySignInClient.ExchangeContext.resolve(
             continuingEmailChange: false, purpose: nil, currentSession: { session }
         )
         ThirdPartySignInURLProtocol.reset()
         ThirdPartySignInURLProtocol.responseBody = Data(#"{"status":"OK"}"#.utf8)
+        ThirdPartySignInURLProtocol.responseHeaders = appleSessionHeaders
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [ThirdPartySignInURLProtocol.self]
+        let transport = URLSession(configuration: configuration)
+        defer { transport.invalidateAndCancel() }
         let client = SuperTokensThirdPartySignInClient(
-            apiDomain: "https://auth.example.com", apiBasePath: "/auth", session: URLSession(configuration: configuration)
+            apiDomain: "https://auth.example.com", apiBasePath: "/auth", session: transport, appleSession: transport
         )
-        _ = try await client.signInWithGoogle(idToken: "proof", context: context)
+        if provider == "google" {
+            #expect(try await client.signInWithGoogle(idToken: "proof", context: context).expectedAccessToken == "apple-access-token")
+        } else {
+            #expect(try await client.signInWithApple(authorizationCode: "proof", clientType: "ios", context: context)
+                .sessionTokens?.accessToken == "apple-access-token")
+        }
         let body = try #require(ThirdPartySignInURLProtocol.lastRequestBody)
         let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
-        #expect(json["shouldTryLinkingWithSessionUser"] as? Bool == shouldLink)
+        #expect(json["shouldTryLinkingWithSessionUser"] as? Bool == false)
     }
 
-    @MainActor private static func checkExchangeContext(_ authLevel: UserAuthLevel) async throws {
-        let store = Context.currentContext.store
-        let (originalUser, originalAuth) = (store.state.user, store.state.auth)
-        defer {
-            store.dispatch(SetUserState(payload: originalUser))
-            store.dispatch(SetAuthState(payload: originalAuth))
-        }
-        let existingSession = SuperTokensSessionBridge.SessionIdentity(
-            accessToken: try sessionToken(), generation: 1, stable: Self.existingSession.stable
-        )
-        store.dispatch(SetAuthState(payload: AuthState(accessToken: existingSession.accessToken)))
-        var user = originalUser
-        user.authLevel = authLevel
-        store.dispatch(SetUserState(payload: user))
+    @Test @MainActor func onlyExplicitConnectRequiresAnExistingSession() async throws {
         typealias ExchangeContext = SuperTokensThirdPartySignInClient.ExchangeContext
+        let existingSession = Self.existingSession
         let linked = ExchangeContext.linkWithSessionUser(existingSession)
-        let ordinary = try await ExchangeContext.resolve(continuingEmailChange: false, purpose: nil) { existingSession }
-        #expect(ordinary == (authLevel == .verified ? .ordinary : linked))
-        let absentSession = try await ExchangeContext.resolve(continuingEmailChange: false, purpose: nil) { nil }
-        #expect(absentSession == .ordinary)
+        let ordinary = try await ExchangeContext.resolve(continuingEmailChange: false, purpose: nil) {
+            Issue.record("Ordinary sign-in looked up the existing session")
+            return existingSession
+        }
+        #expect(ordinary == .ordinary)
         let connect = try await ExchangeContext.resolve(continuingEmailChange: false, purpose: .connectAccount) { existingSession }
         #expect(connect == linked)
         let emailChange = try await ExchangeContext.resolve(continuingEmailChange: true, purpose: .connectAccount) { existingSession }
