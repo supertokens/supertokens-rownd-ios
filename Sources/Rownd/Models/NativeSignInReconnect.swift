@@ -21,6 +21,7 @@ struct ReconnectMarker: Encodable, Equatable, Sendable {
 }
 
 enum ReconnectError: Error {
+    case invalidRequest
     case unauthorized
     case accountChanged
     case unverifiedResult
@@ -48,6 +49,8 @@ struct ReconnectNotice: Encodable, Equatable {
         switch error {
         case let refusal as SuperTokensSignInUpRefusedError:
             self = Self(reason: refusal.reason ?? refusal.status ?? Self.generalError.reason)
+        case ReconnectError.invalidRequest:
+            self = .invalidRequest
         case ReconnectError.unauthorized, SuperTokensError.maxRetryAttemptsReachedForSessionRefresh(_):
             self = .sessionExpired
         case ReconnectError.accountChanged:
@@ -109,8 +112,8 @@ struct NativeSignInReconnect {
             try await exchangeCredential(current)
             notice = await currentToken(current) != nil ? .reconnected : .accountChanged
         } catch {
-            if case ReconnectError.unauthorized = error, provider == .apple, isActive() {
-                // Apple bypasses the interceptor. Recover the session but never replay the authorization code.
+            if case ReconnectError.unauthorized = error, isActive() {
+                // Both transports bypass the interceptor; recovery must not replay provider proof.
                 await recoverSession(current)
             }
             notice = ReconnectNotice(error: error)

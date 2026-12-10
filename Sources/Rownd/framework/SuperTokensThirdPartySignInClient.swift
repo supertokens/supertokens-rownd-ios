@@ -161,6 +161,9 @@ struct SuperTokensThirdPartySignInClient {
 
     func signInWithGoogle(idToken: String, context: ExchangeContext = .ordinary) async throws -> SuperTokensThirdPartySignInResponse {
         let continuingEmailChange = context == .emailChange
+        let reconnectSession = context.reconnectSession
+        let usesIsolatedSession = continuingEmailChange || reconnectSession != nil
+        let reconnectPermit = reconnectSession.map { _ in SuperTokensSessionBridge.captureAuthOperationPermit() }
         let result = try await signIn(
             SuperTokensThirdPartySignInRequest(
                 thirdPartyId: "google",
@@ -171,10 +174,19 @@ struct SuperTokensThirdPartySignInClient {
                 shouldTryLinkingWithSessionUser: context.linkingSession != nil || context.reconnectMarker != nil,
                 reconnect: context.reconnectMarker
             ),
-            using: continuingEmailChange ? appleSession : session,
-            usesHeaderAuthMode: continuingEmailChange,
-            reconnectSession: context.reconnectSession
+            using: usesIsolatedSession ? appleSession : session,
+            usesHeaderAuthMode: usesIsolatedSession,
+            accessToken: reconnectSession?.accessToken,
+            reconnectSession: reconnectSession
         )
+        if let reconnectSession, let reconnectPermit,
+           let access = result.response.headerValue(named: "st-access-token"),
+           let front = result.response.headerValue(named: "front-token") {
+            await SuperTokensSessionBridge.applyReconnectClaimUpdate(
+                accessToken: access, frontToken: front, antiCSRF: result.response.headerValue(named: "anti-csrf"),
+                keeping: reconnectSession, permit: reconnectPermit
+            )
+        }
         return SuperTokensThirdPartySignInResponse(
             status: result.body.status,
             createdNewRecipeUser: result.body.createdNewRecipeUser,
@@ -229,8 +241,17 @@ struct SuperTokensThirdPartySignInClient {
         accessToken: String? = nil,
         reconnectSession: SuperTokensSessionBridge.SessionIdentity? = nil
     ) async throws -> (body: SuperTokensThirdPartySignInResponse.Body, response: HTTPURLResponse) {
-        if let marker = body.reconnect, marker.expectedUserId != reconnectSession?.stable.userId {
-            throw ReconnectError.accountChanged
+        let tenant: String?
+        if let marker = body.reconnect {
+            guard marker.expectedUserId == reconnectSession?.stable.userId else {
+                throw ReconnectError.accountChanged
+            }
+            guard let sessionTenant = reconnectSession?.stable.tenantId,
+                  !sessionTenant.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  sessionTenant != ".", sessionTenant != ".." else { throw ReconnectError.invalidRequest }
+            tenant = sessionTenant
+        } else {
+            tenant = nil
         }
         let supertokens = apiDomainOverride == nil || apiBasePathOverride == nil ? try Rownd.requireSuperTokensConfig() : nil
         let apiDomain = apiDomainOverride ?? supertokens!.apiDomain
@@ -242,6 +263,14 @@ struct SuperTokensThirdPartySignInClient {
 
         let normalizedBasePath = apiBasePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         components.path = normalizedBasePath.isEmpty ? "/signinup" : "/\(normalizedBasePath)/signinup"
+        if let tenant, tenant != "public" {
+            let pathSegmentCharacters = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+            guard let encodedTenant = tenant.addingPercentEncoding(withAllowedCharacters: pathSegmentCharacters) else {
+                throw ReconnectError.invalidRequest
+            }
+            components.percentEncodedPath = String(components.percentEncodedPath.dropLast("/signinup".count))
+                + "/\(encodedTenant)/signinup"
+        }
         if let appVariantId = Rownd.config.appVariantId, !appVariantId.isEmpty {
             components.queryItems = [URLQueryItem(name: "app_variant_id", value: appVariantId)]
         }
@@ -286,7 +315,7 @@ struct SuperTokensThirdPartySignInClient {
                 throw ReconnectError.unverifiedResult
             }
             guard user.id == marker.expectedUserId else { throw ReconnectError.accountChanged }
-            guard let tenant = reconnectSession?.stable.tenantId,
+            guard let tenant,
                   user.loginMethods.contains(where: {
                       $0.recipeId == "thirdparty" && $0.thirdParty?.id == body.thirdPartyId
                           && $0.tenantIds?.contains(tenant) == true

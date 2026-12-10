@@ -71,11 +71,9 @@ import AnyCodable
         let replacement = generateJwt(expires: expires, sessionHandle: "another-session", userId: "other", tenantId: "team")
         try await withLocalSignOutServerSession(respond: { _ in
             var headers = ["Content-Type": "application/json"]
-            if provider == .apple {
-                headers["st-access-token"] = replacement
-                headers["st-refresh-token"] = "different-refresh"
-                headers["front-token"] = SuperTokensSessionBridge.buildFrontToken(from: replacement)
-            }
+            headers["st-access-token"] = replacement
+            headers["st-refresh-token"] = "different-refresh"
+            headers["front-token"] = SuperTokensSessionBridge.buildFrontToken(from: replacement)
             return .init(headers: headers, body: body)
         }) { server in
             let access = generateJwt(expires: expires, sessionHandle: "kept", userId: "owner", tenantId: "team")
@@ -91,7 +89,7 @@ import AnyCodable
             let notice = await Self.exchangeReconnect(provider, marker: marker, identity: identity, client: client)
 
             let request = try await server.nextRequest()
-            #expect(request.path == "/auth/signinup")
+            #expect(request.path == "/auth/team/signinup")
             #expect(request.headers["authorization"] == "Bearer \(access)")
             #expect(request.headers["st-auth-mode"] == "header")
             #expect(notice == (succeeds ? .reconnected : ReconnectNotice(reason: "SIGN_IN_METHOD_REAUTHENTICATION_REQUIRED")))
@@ -99,6 +97,78 @@ import AnyCodable
             #expect(SuperTokensSessionBridge.getRefreshToken() == "original-refresh")
             #expect(SuperTokensSessionBridge.getFrontToken() == front)
             #expect(SuperTokensSessionBridge.getAntiCSRF() == "original-csrf")
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func googleReconnectAcceptsOnlyVerifiedClaimRefresh(verified: Bool) async throws {
+        let expires = Date(timeIntervalSinceNow: 3600).timeIntervalSince1970
+        let access = generateJwt(expires: expires, sessionHandle: "kept", userId: "owner", tenantId: "public")
+        let updated = generateJwt(expires: expires + 60, sessionHandle: "kept", userId: "owner", tenantId: "public")
+        let front = SuperTokensSessionBridge.buildFrontToken(from: updated)
+        try await withLocalSignOutServerSession(respond: { _ in
+            .init(headers: [
+                "st-access-token": updated, "st-refresh-token": "never-adopt",
+                "front-token": verified ? front : "remove"
+            ], body: #"{"status":"OK","user":{"id":"owner","loginMethods":[{"recipeId":"thirdparty","tenantIds":["public"],"thirdParty":{"id":"google"}}]}}"#)
+        }) { server in
+            #expect(SuperTokens.installSession(
+                accessToken: access, refreshToken: "original-refresh",
+                frontToken: SuperTokensSessionBridge.buildFrontToken(from: access), antiCSRFToken: "original-csrf"
+            ))
+            let identity = try #require(await SuperTokensSessionBridge.currentSessionIdentity())
+            let marker = try #require(ReconnectMarker(methodId: "method", expectedUserId: "owner"))
+            let client = SuperTokensThirdPartySignInClient(apiDomain: server.baseURL.absoluteString, apiBasePath: "/auth")
+            let notice = await Self.exchangeReconnect(.google, marker: marker, identity: identity, client: client)
+
+            #expect(notice == .reconnected)
+            #expect(await SuperTokensSessionBridge.currentTokenVersion(of: identity)?.accessToken == (verified ? updated : access))
+            #expect(SuperTokensSessionBridge.getRefreshToken() == "original-refresh")
+            #expect(SuperTokensSessionBridge.getAntiCSRF() == "original-csrf")
+            #expect(try await server.nextRequest().path == "/auth/signinup")
+        }
+    }
+
+    @Test func googleReconnectUsesInitiatingBearerInsteadOfAnotherLocalSession() async throws {
+        try await withLocalSignOutServerSession(respond: { _ in
+            .init(headers: [:], body: #"{"status":"SIGN_IN_UP_NOT_ALLOWED","reason":"SIGN_IN_METHOD_ACCOUNT_CHANGED"}"#)
+        }) { server in
+            let expires = Date(timeIntervalSinceNow: 3600).timeIntervalSince1970
+            let access = generateJwt(expires: expires, sessionHandle: "initiating", userId: "owner", tenantId: "public")
+            let other = generateJwt(expires: expires, sessionHandle: "replacement", userId: "other", tenantId: "public")
+            #expect(SuperTokens.installSession(
+                accessToken: access, refreshToken: "first-refresh", frontToken: SuperTokensSessionBridge.buildFrontToken(from: access)
+            ))
+            let identity = try #require(await SuperTokensSessionBridge.currentSessionIdentity())
+            #expect(SuperTokens.installSession(
+                accessToken: other, refreshToken: "other-refresh", frontToken: SuperTokensSessionBridge.buildFrontToken(from: other)
+            ))
+
+            let marker = try #require(ReconnectMarker(methodId: "method", expectedUserId: "owner"))
+            let client = SuperTokensThirdPartySignInClient(apiDomain: server.baseURL.absoluteString, apiBasePath: "/auth")
+            do {
+                _ = try await client.signInWithGoogle(idToken: "proof", context: .reconnect(marker, identity))
+                Issue.record("Reconnect refusal was not returned")
+            } catch {
+                #expect(ReconnectNotice(error: error) == .accountChanged)
+            }
+            #expect(try await server.nextRequest().headers["authorization"] == "Bearer \(access)")
+            #expect(await SuperTokensSessionBridge.getAccessToken() == other)
+            #expect(SuperTokensSessionBridge.getRefreshToken() == "other-refresh")
+        }
+    }
+
+    @Test func reconnectRefreshInvalidatesSessionGenerationWhenCredentialsAreCleared() async throws {
+        try await withLocalSignOutServerSession(respond: { _ in .init(statusCode: 401) }) { server in
+            let access = makeSuperTokensTestJWT(expiresIn: 3600)
+            let front = SuperTokensSessionBridge.buildFrontToken(from: access)
+            #expect(SuperTokens.installSession(accessToken: access, refreshToken: "refresh", frontToken: front))
+            let original = try #require(await SuperTokensSessionBridge.currentSessionIdentity())
+            await SuperTokensSessionBridge.refreshForReconnect(keeping: original)
+            #expect(try await server.nextRequest().path == "/auth/session/refresh")
+            #expect(SuperTokensSessionBridge.getRefreshToken() == nil)
+            #expect(SuperTokens.installSession(accessToken: access, refreshToken: "refresh", frontToken: front))
+            #expect(await SuperTokensSessionBridge.currentTokenVersion(of: original) == nil)
         }
     }
 
