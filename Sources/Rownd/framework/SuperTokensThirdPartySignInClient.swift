@@ -1,4 +1,5 @@
 import Foundation
+import JWTDecode
 
 struct SuperTokensThirdPartySignInRequest: Encodable {
     let thirdPartyId: String
@@ -96,15 +97,29 @@ struct SuperTokensThirdPartySignInClient {
             }
         ) async throws -> Self {
             if continuingEmailChange { return .emailChange }
-            let authLevel = Context.currentContext.store.state.user.authLevel
-            guard purpose == .connectAccount || authLevel == .guest || authLevel == .instant else {
+            guard let session = await currentSession() else {
+                if purpose == .connectAccount {
+                    throw RowndError("Connecting a sign-in method requires an active session")
+                }
                 return .ordinary
             }
-            if let session = await currentSession() { return .linkWithSessionUser(session) }
-            if purpose == .connectAccount {
-                throw RowndError("Connecting a sign-in method requires an active session")
+            if purpose == .connectAccount { return .linkWithSessionUser(session) }
+
+            let authLevel = authLevel(for: session)
+            return authLevel == .guest || authLevel == .instant ? .linkWithSessionUser(session) : .ordinary
+        }
+
+        @MainActor private static func authLevel(for session: SuperTokensSessionBridge.SessionIdentity) -> UserAuthLevel? {
+            let claims = AccessTokenDecoder.decode(session.accessToken)
+            let claim = claims?.claim(name: "https://auth.rownd.io/auth_level").string
+                ?? claims?.claim(name: "auth_level").string
+            if let claim, let level = UserAuthLevel(rawValue: claim), level != .unknown { return level }
+
+            let state = Context.currentContext.store.state
+            guard SuperTokensSessionBridge.tokensBelongToSameSession(state?.auth.accessToken, session.accessToken) else {
+                return nil
             }
-            return .ordinary
+            return state?.user.authLevel
         }
     }
     private let apiDomainOverride: String?
@@ -143,8 +158,7 @@ struct SuperTokensThirdPartySignInClient {
                 shouldTryLinkingWithSessionUser: context.linkingSession != nil
             ),
             using: continuingEmailChange ? appleSession : session,
-            usesHeaderAuthMode: continuingEmailChange,
-            accessToken: context.linkingSession?.accessToken
+            usesHeaderAuthMode: continuingEmailChange
         )
         return SuperTokensThirdPartySignInResponse(
             status: result.body.status,
@@ -251,7 +265,11 @@ struct SuperTokensThirdPartySignInClient {
         guard response.headerValue(named: "st-access-token") != nil
                 || response.headerValue(named: "front-token") != nil
                 || response.headerValue(named: "st-refresh-token") != nil else { return nil }
-        let tokens = try sessionTokens(from: response, existingRefreshToken: SuperTokensSessionBridge.getRefreshToken())
+        let tokens = try sessionTokens(
+            from: response,
+            existingRefreshToken: SuperTokensSessionBridge.getRefreshToken(),
+            existingAntiCSRF: SuperTokensSessionBridge.getAntiCSRF()
+        )
         guard SuperTokensSessionBridge.stableSessionIdentity(from: tokens.accessToken) == session.stable else {
             throw RowndError("Apple sign-in returned a different session while linking")
         }
@@ -260,7 +278,8 @@ struct SuperTokensThirdPartySignInClient {
 
     private static func sessionTokens(
         from response: HTTPURLResponse,
-        existingRefreshToken: String? = nil
+        existingRefreshToken: String? = nil,
+        existingAntiCSRF: String? = nil
     ) throws -> SuperTokensSessionTokens {
         let accessToken = try requiredAccessToken(from: response)
         guard let refreshToken = response.headerValue(named: "st-refresh-token") ?? existingRefreshToken,
@@ -275,7 +294,7 @@ struct SuperTokensThirdPartySignInClient {
             accessToken: accessToken,
             refreshToken: refreshToken,
             frontToken: frontToken,
-            antiCSRF: response.headerValue(named: "anti-csrf")
+            antiCSRF: response.headerValue(named: "anti-csrf") ?? existingAntiCSRF
         )
     }
 

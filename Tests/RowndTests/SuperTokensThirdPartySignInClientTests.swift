@@ -4,6 +4,14 @@ import Testing
 @testable import Rownd
 
 @Suite(.serialized) struct SuperTokensThirdPartySignInClientTests {
+    private static func sessionToken(claims: [String: String] = [:], handle: String = "session") throws -> String {
+        let payload = try JSONSerialization.data(withJSONObject: [
+            "sub": "user", "sessionHandle": handle, "tId": "public"
+        ].merging(claims) { _, value in value })
+        let header = Data(#"{"alg":"none"}"#.utf8).urlSafeBase64EncodedString()
+        return "\(header).\(payload.urlSafeBase64EncodedString()).signature"
+    }
+
     private static let existingSession = SuperTokensSessionBridge.SessionIdentity(
         accessToken: "existing-access-token",
         generation: 1,
@@ -73,7 +81,7 @@ import Testing
                 #expect(response.sessionTokens == nil)
             }
             let request = try #require(ThirdPartySignInURLProtocol.lastRequest)
-            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer existing-access-token")
+            #expect(request.value(forHTTPHeaderField: "Authorization") == (provider == "apple" ? "Bearer existing-access-token" : nil))
             #expect(request.value(forHTTPHeaderField: "fdi-version") == "4.1")
             let body = try #require(ThirdPartySignInURLProtocol.lastRequestBody)
             let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
@@ -89,10 +97,64 @@ import Testing
         }
     }
 
+    @Test(arguments: [
+        ("guest without profile", ["https://auth.rownd.io/auth_level": "guest", "auth_level": "verified"], .unknown, nil as String?, true),
+        ("instant without profile", ["auth_level": "instant"], .unknown, nil, true),
+        ("stale anonymous profile", [:], .guest, "previous-session", false),
+        ("token overrides matching profile", ["https://auth.rownd.io/auth_level": "verified"], .guest, "session", false)
+    ] as [(String, [String: String], UserAuthLevel, String?, Bool)])
+    func googleLinkingFlagUsesActiveSessionAuthLevel(
+        scenario: String, claims: [String: String], cachedLevel: UserAuthLevel, cachedHandle: String?, shouldLink: Bool
+    ) async throws {
+        try await withGlobalTestLock {
+            try await Self.checkGoogleLinkingFlag(claims: claims, cachedLevel: cachedLevel, cachedHandle: cachedHandle, shouldLink: shouldLink)
+        }
+    }
+
+    @MainActor private static func checkGoogleLinkingFlag(
+        claims: [String: String], cachedLevel: UserAuthLevel, cachedHandle: String?, shouldLink: Bool
+    ) async throws {
+        let store = Context.currentContext.store
+        let (originalUser, originalAuth) = (store.state.user, store.state.auth)
+        defer {
+            store.dispatch(SetUserState(payload: originalUser))
+            store.dispatch(SetAuthState(payload: originalAuth))
+        }
+        var user = originalUser
+        user.authLevel = cachedLevel
+        store.dispatch(SetUserState(payload: user))
+        store.dispatch(SetAuthState(payload: AuthState(accessToken: try cachedHandle.map { try sessionToken(handle: $0) })))
+
+        let session = SuperTokensSessionBridge.SessionIdentity(
+            accessToken: try sessionToken(claims: claims), generation: 1, stable: existingSession.stable
+        )
+        let context = try await SuperTokensThirdPartySignInClient.ExchangeContext.resolve(
+            continuingEmailChange: false, purpose: nil, currentSession: { session }
+        )
+        ThirdPartySignInURLProtocol.reset()
+        ThirdPartySignInURLProtocol.responseBody = Data(#"{"status":"OK"}"#.utf8)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ThirdPartySignInURLProtocol.self]
+        let client = SuperTokensThirdPartySignInClient(
+            apiDomain: "https://auth.example.com", apiBasePath: "/auth", session: URLSession(configuration: configuration)
+        )
+        _ = try await client.signInWithGoogle(idToken: "proof", context: context)
+        let body = try #require(ThirdPartySignInURLProtocol.lastRequestBody)
+        let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        #expect(json["shouldTryLinkingWithSessionUser"] as? Bool == shouldLink)
+    }
+
     @MainActor private static func checkExchangeContext(_ authLevel: UserAuthLevel) async throws {
         let store = Context.currentContext.store
-        let originalUser = store.state.user
-        defer { store.dispatch(SetUserState(payload: originalUser)) }
+        let (originalUser, originalAuth) = (store.state.user, store.state.auth)
+        defer {
+            store.dispatch(SetUserState(payload: originalUser))
+            store.dispatch(SetAuthState(payload: originalAuth))
+        }
+        let existingSession = SuperTokensSessionBridge.SessionIdentity(
+            accessToken: try sessionToken(), generation: 1, stable: Self.existingSession.stable
+        )
+        store.dispatch(SetAuthState(payload: AuthState(accessToken: existingSession.accessToken)))
         var user = originalUser
         user.authLevel = authLevel
         store.dispatch(SetUserState(payload: user))
@@ -465,7 +527,7 @@ import Testing
     }
 }
 
-private final class ThirdPartySignInURLProtocol: URLProtocol {
+final class ThirdPartySignInURLProtocol: URLProtocol {
     private static let lock = NSLock()
     private static var _lastRequest: URLRequest?
     private static var _lastRequestBody: Data?

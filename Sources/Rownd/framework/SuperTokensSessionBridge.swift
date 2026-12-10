@@ -348,7 +348,7 @@ internal enum SuperTokensSessionBridge {
                   let stable = stableSessionIdentity(from: tokens.accessToken),
                   expectedSession.map({ expected in
                       stable == expected.stable && sessionGeneration == expected.generation
-                          && SuperTokens.getAccessToken() == expected.accessToken
+                          && SuperTokens.getAccessToken().flatMap(stableSessionIdentity) == expected.stable
                   }) != false,
                   allowReplacingExistingSession || !SuperTokens.doesSessionExist(),
                   installSession(tokens) else {
