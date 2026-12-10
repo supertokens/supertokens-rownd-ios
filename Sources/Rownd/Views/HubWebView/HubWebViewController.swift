@@ -1117,12 +1117,15 @@ extension HubWebViewController: WKScriptMessageHandler, WKNavigationDelegate {
     }
 
     private func reconnect(_ provider: NativeSignInReconnect.Provider, marker: ReconnectMarker?) {
-        guard !isEmailChangePresentation, let controller = hubViewController as? HubViewController,
+        guard let controller = hubViewController as? HubViewController,
               controller.targetPage == .manageAccount,
               let requestID = controller.presentationRequestID else { return }
         Task { @MainActor [weak self, weak controller] in
             guard self?.isInvalidated == false, controller?.targetPage == .manageAccount,
                   controller?.presentationRequestID == requestID else { return }
+            let continuation = Rownd.emailChangeContinuation
+            guard !(continuation.owner == requestID
+                    && continuation.validate(configuration: Rownd.emailChangeConfiguration)) else { return }
             await Rownd.reconnectSignInMethod(provider, marker: marker, requestID: requestID)
         }
     }
