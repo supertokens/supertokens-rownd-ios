@@ -343,33 +343,6 @@ class AppleSignUpCoordinator: NSObject {
             return
         }
 
-        guard await canCommitAuthState(
-            operationID: operationID,
-            hubRequestID: hubRequestID,
-            permit: operationPermit
-        ) else { return }
-        let linkingSession = exchangeContext.linkingSession
-        let adoptedIdentity: SuperTokensSessionBridge.SessionIdentity?
-        if let linkingSession {
-            if let tokens = signInResponse.sessionTokens {
-                adoptedIdentity = await adoptLinkedSessionUpdate(tokens, operationPermit, linkingSession)
-            } else {
-                adoptedIdentity = await isCurrentSession(linkingSession) ? linkingSession : nil
-            }
-        } else if let tokens = signInResponse.sessionTokens {
-            adoptedIdentity = await adoptResponseSession(tokens, operationPermit)
-        } else {
-            adoptedIdentity = nil
-        }
-        guard let sessionIdentity = adoptedIdentity else {
-            await presentSyncFailure(
-                replacing: hubRequestID,
-                operationID: operationID,
-                permit: operationPermit
-            )
-            return
-        }
-
         let didPresentSuccess = await MainActor.run {
             guard self.canCommitAuthState(
                     operationID: operationID,
@@ -412,6 +385,33 @@ class AppleSignUpCoordinator: NSObject {
             }
         }
 
+        // Keep the response isolated until the Hub delay and dismissal have finished.
+        guard await canCommitAuthState(
+            operationID: operationID,
+            hubRequestID: hubRequestID,
+            permit: operationPermit
+        ) else { return }
+        let linkingSession = exchangeContext.linkingSession
+        let adoptedIdentity: SuperTokensSessionBridge.SessionIdentity?
+        if let linkingSession {
+            if let tokens = signInResponse.sessionTokens {
+                adoptedIdentity = await adoptLinkedSessionUpdate(tokens, operationPermit, linkingSession)
+            } else {
+                adoptedIdentity = await isCurrentSession(linkingSession) ? linkingSession : nil
+            }
+        } else if let tokens = signInResponse.sessionTokens {
+            adoptedIdentity = await adoptResponseSession(tokens, operationPermit)
+        } else {
+            adoptedIdentity = nil
+        }
+        guard let sessionIdentity = adoptedIdentity else {
+            await presentSyncFailure(
+                replacing: hubRequestID,
+                operationID: operationID,
+                permit: operationPermit
+            )
+            return
+        }
         guard await canCommitAuthState(
             operationID: operationID,
             hubRequestID: hubRequestID,
@@ -520,14 +520,14 @@ class AppleSignUpCoordinator: NSObject {
                   self.isAuthOperationPermitCurrent(permit) else {
                 return false
             }
-            return Rownd.requestSignInForNativeCompletionFallback(
-                jsFnOptions: RowndSignInJsOptions(
-                    loginStep: .error,
-                    signInType: .apple
-                ),
+            let error = RowndError("Rownd auth state did not sync after Apple sign-in")
+            let didPresent = Rownd.requestSignInForNativeCompletionFallback(
+                jsFnOptions: RowndSignInJsOptions.nativeFailure(method: .apple, error: error),
                 replacing: completedRequestID,
                 requestID: fallbackRequestID
             )
+            if didPresent { self.emitEvent(.signInFailed(method: .apple, error: error)) }
+            return didPresent
         }
         if !didPresent {
             await clearHubRequest(fallbackRequestID, for: operationID)

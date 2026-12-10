@@ -124,7 +124,11 @@ import Testing
             }
             coordinator.waitBeforeCompletion = { recorder.append("wait") }
             coordinator.dismissHub = { _ in recorder.append("dismiss") }
-            coordinator.emitEvent = { _ in recorder.append("event") }
+            coordinator.emitEvent = { event in
+                #expect(event.event == .signInFailed)
+                #expect(event.data?["method"]??.value as? String == "apple")
+                recorder.append("sign-in-failed")
+            }
             coordinator.onUpdateUserData = { _ in recorder.append("profile") }
 
             let hubRequestID = UUID()
@@ -145,13 +149,14 @@ import Testing
             #expect(recorder.steps == [
                 "hub-completing",
                 "exchange",
-                "adopt",
                 "hub-success",
                 "wait",
                 "dismiss",
+                "adopt",
                 "sync-auth",
                 "discard",
-                "hub-error"
+                "hub-error",
+                "sign-in-failed"
             ])
             #expect(identities.identities.count == 2)
             #expect(identities.identities[0] == identities.identities[1])
@@ -165,7 +170,7 @@ import Testing
         }
     }
 
-    @Test func dismissesHubBeforePublishingAuthAndEmittingSignInCompleted() async throws {
+    @Test func dismissesHubBeforeAdoptingAndPublishingAppleSession() async throws {
         try await withGlobalTestLock {
             let recorder = AppleSignInStepRecorder()
             let identityRecorder = AppleSessionIdentityRecorder()
@@ -254,6 +259,7 @@ import Testing
             }
 
             let didStartDismissal = await dismissalStarted.waitUntilOpen()
+            #expect(!recorder.steps.contains("adopt"))
             #expect(!recorder.steps.contains("sync-auth"))
             #expect(!recorder.steps.contains("sign-in-completed"))
             await allowDismissalToFinish.open()
@@ -264,11 +270,11 @@ import Testing
                 "permit-invalidated",
                 "permit-captured",
                 "exchange",
-                "adopt",
                 "hub-success",
                 "wait",
                 "hub-dismiss-started",
                 "hub-dismissed",
+                "adopt",
                 "sync-auth",
                 "sign-in-completed"
             ])
@@ -319,7 +325,10 @@ import Testing
             }
             coordinator.waitBeforeCompletion = {}
             coordinator.dismissHub = { _ in recorder.append("dismiss") }
-            coordinator.emitEvent = { _ in Issue.record("A failed adoption must not emit completion") }
+            coordinator.emitEvent = { event in
+                #expect(event.event == .signInFailed)
+                recorder.append("sign-in-failed")
+            }
 
             let requestID = UUID()
             await MainActor.run {
@@ -338,8 +347,11 @@ import Testing
 
             #expect(recorder.steps == [
                 "hub-completing",
+                "hub-success",
+                "dismiss",
                 "adopt",
-                "hub-error"
+                "hub-error",
+                "sign-in-failed"
             ])
             await MainActor.run {
                 store.dispatch(SetAppConfig(payload: originalAppConfig))
@@ -794,6 +806,8 @@ import Testing
 
             #expect(recorder.steps == [
                 "hub-completing",
+                "hub-success",
+                "dismiss",
                 "adopt-start",
                 "adopt-finish"
             ])
@@ -962,6 +976,8 @@ import Testing
 
             #expect(recorder.steps == [
                 "hub-completing",
+                "hub-success",
+                "dismiss",
                 "adopt-start",
                 "hub-completing",
                 "adopt-finish",
@@ -1125,7 +1141,6 @@ import Testing
             #expect(recorder.steps == [
                 "hub-completing",
                 "exchange",
-                "adopt",
                 "hub-success",
                 "hub-completing"
             ])
