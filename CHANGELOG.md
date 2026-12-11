@@ -1,5 +1,37 @@
 # Changelog
 
+# [0.4.0](https://github.com/supertokens/supertokens-rownd-ios/compare/v0.3.0...v0.4.0) (2026-12-11)
+
+
+* feat!: drop CocoaPods distribution ([d8f2f72](https://github.com/supertokens/supertokens-rownd-ios/commit/d8f2f72473ec4f4bed26ea07c9522ff1c2f65acc))
+
+
+### Bug Fixes
+
+* **ios:** allow reconnect after a resumed email draft closes ([42583b6](https://github.com/supertokens/supertokens-rownd-ios/commit/42583b609c117760073392878074d1a48bbaf590))
+* **ios:** defer Apple session adoption until Hub dismissal ([5c7419c](https://github.com/supertokens/supertokens-rownd-ios/commit/5c7419cf5ea58f26754615941118d7f8157279d9))
+* **ios:** handle native SSO refusals and preserve linked sessions ([14e8db6](https://github.com/supertokens/supertokens-rownd-ios/commit/14e8db69e8e492e515b224a277ba8e709137cc6c))
+* **ios:** isolate native reconnect session exchange ([2020fb6](https://github.com/supertokens/supertokens-rownd-ios/commit/2020fb6b3ea2a7b2643a9af5a17067901ff0826f))
+* **ios:** link native sign-in only when connecting an account ([c5289cd](https://github.com/supertokens/supertokens-rownd-ios/commit/c5289cd309909945ad802d41f3e5d03e9da0ce95))
+* **ios:** release native reconnect attempts on every exit ([6508975](https://github.com/supertokens/supertokens-rownd-ios/commit/650897571323413deb4fd168f68fedaf57433dd2))
+* **ios:** report native reconnect availability per provider ([5007e12](https://github.com/supertokens/supertokens-rownd-ios/commit/5007e120e1c1fab384dbc1e3c143204a0219fa9a))
+* **ios:** resolve native linking from the live session ([dd62c4e](https://github.com/supertokens/supertokens-rownd-ios/commit/dd62c4ed04d6f9c481d01799ef208accda9d0cbb))
+* recover notes for major releases ([6a9292e](https://github.com/supertokens/supertokens-rownd-ios/commit/6a9292e9f147f30717b9ca5824800d35f0851f46))
+* recover notes from linked changelog headings ([083ba7a](https://github.com/supertokens/supertokens-rownd-ios/commit/083ba7a90a93d3be46b6a4b91072cb6934971971))
+* upgrade release-it to restore GitHub releases ([bd920af](https://github.com/supertokens/supertokens-rownd-ios/commit/bd920af9856540de88b5d7727cdb2e433edd0244))
+* use the compatible Angular changelog preset ([8669602](https://github.com/supertokens/supertokens-rownd-ios/commit/86696021c8dedca566efc232af0807ae124ab35a))
+
+
+### Features
+
+* **ios:** reconnect disconnected native sign-in methods ([fb3da71](https://github.com/supertokens/supertokens-rownd-ios/commit/fb3da71d3c97c9c8e37c23d94c7903280d9abb73))
+
+
+### BREAKING CHANGES
+
+* CocoaPods consumers stay on RowndSupertokens 0.2.9 and must migrate to
+Swift Package Manager to get newer SDK versions.
+
 ## 0.3.0 (2026-12-04)
 
 * feat: handle short Hub sign-in links ([2de41d1](https://github.com/supertokens/supertokens-rownd-ios/commit/2de41d1))
