@@ -1257,12 +1257,11 @@ extension HubWebViewController: WKScriptMessageHandler, WKNavigationDelegate {
                 if case .triggerSignInWithApple(let message) = hubMessage.payload {
                     signInWithAppleMessage = message
                 }
-                //                self.hubViewController?.hide()
+                var options = RowndSignInOptions(intent: signInWithAppleMessage?.intent)
+                options.nativePurpose = signInWithAppleMessage?.purpose.flatMap(NativeSignInPurpose.init(rawValue:))
                 Rownd.requestSignIn(
                     with: .appleId,
-                    signInOptions: RowndSignInOptions(
-                        intent: signInWithAppleMessage?.intent
-                    ),
+                    signInOptions: options,
                     initiatedByHub: true
                 )
 
@@ -1271,7 +1270,9 @@ extension HubWebViewController: WKScriptMessageHandler, WKNavigationDelegate {
                 if case .triggerSignInWithGoogle(let message) = hubMessage.payload {
                     signInWithGoogleMessage = message
                 }
-                Rownd.requestSignIn(with: RowndSignInHint.googleId, signInOptions: RowndSignInOptions(intent: signInWithGoogleMessage?.intent, hint: signInWithGoogleMessage?.hint), initiatedByHub: true)
+                var options = RowndSignInOptions(intent: signInWithGoogleMessage?.intent, hint: signInWithGoogleMessage?.hint)
+                options.nativePurpose = signInWithGoogleMessage?.purpose.flatMap(NativeSignInPurpose.init(rawValue:))
+                Rownd.requestSignIn(with: .googleId, signInOptions: options, initiatedByHub: true)
 
             case .signOut:
                 // Occasionally, the hub may send a sign-out message due to expired token

@@ -65,25 +65,36 @@ public class Rownd: NSObject {
             && emailChangeContinuation.ownsAuthentication(context)
     }
 
-    @MainActor @discardableResult internal static func beginEmailChange(_ descriptor: EmailChangeDescriptor, source: HubViewController) -> Bool {
+    internal struct EmailChangeWebsiteCleanup {
+        var clearHub: @MainActor (String) async throws -> Void = { try await HubWebsiteDataCleaner.clear(for: $0) }
+        var clearAuthentication: @MainActor (String, String) async throws -> Void = {
+            try await HubWebsiteDataCleaner.clearAuthentication(hubURL: $0, apiURL: $1)
+        }
+    }
+
+    @MainActor @discardableResult internal static func beginEmailChange(
+        _ descriptor: EmailChangeDescriptor,
+        source: HubViewController,
+        websiteCleanup: EmailChangeWebsiteCleanup = .init()
+    ) -> Bool {
         guard source.targetPage == .manageAccount, let sourceID = source.presentationRequestID,
               inst.activeHubRequestID == sourceID, Context.currentContext.store.state.auth.isAuthenticated else { return false }
         _ = emailChangeContinuation.validate(configuration: emailChangeConfiguration)
         guard emailChangeContinuation.begin(descriptor, configuration: emailChangeConfiguration, owner: sourceID) else { return false }
         source.hubWebController.invalidate()
-        finishEmailChangeCleanup(sourceID: sourceID)
+        finishEmailChangeCleanup(sourceID: sourceID, websiteCleanup: websiteCleanup)
         return true
     }
 
-    @MainActor private static func finishEmailChangeCleanup(sourceID: UUID) {
+    @MainActor private static func finishEmailChangeCleanup(sourceID: UUID, websiteCleanup: EmailChangeWebsiteCleanup) {
         let permitConfiguration = emailChangeConfiguration
         beginSignOut()
         Task { @MainActor in
             defer { endSignOut() }
             await prepareForSignOut(preservingEmailChange: true)
-            await performLocalSignOut()
+            await performLocalSignOut(clearHubWebsiteData: websiteCleanup.clearHub)
             do {
-                try await HubWebsiteDataCleaner.clearAuthentication(hubURL: config.baseUrl, apiURL: config.supertokens.apiDomain)
+                try await websiteCleanup.clearAuthentication(config.baseUrl, config.supertokens.apiDomain)
                 guard !(await SuperTokensSessionBridge.doesSessionExist()),
                       SuperTokensSessionBridge.getRefreshToken() == nil,
                       permitConfiguration == emailChangeConfiguration,
@@ -324,13 +335,18 @@ public class Rownd: NSObject {
         case .email:
             requestSignIn(determineSignInOptions(signInOptions, signInType: SignInType.email))
         case .appleId:
-            appleSignUpCoordinator.signIn(signInOptions?.intent, emitsSignInStarted: !initiatedByHub)
+            appleSignUpCoordinator.signIn(
+                signInOptions?.intent,
+                emitsSignInStarted: !initiatedByHub,
+                purpose: signInOptions?.nativePurpose
+            )
         case .googleId:
             Task {
                 await googleSignInCoordinator.signIn(
                     signInOptions?.intent,
                     hint: signInOptions?.hint,
-                    emitsSignInStarted: !initiatedByHub
+                    emitsSignInStarted: !initiatedByHub,
+                    purpose: signInOptions?.nativePurpose
                 )
                 completion?()
             }
@@ -500,7 +516,9 @@ public class Rownd: NSObject {
         }
     }
 
-    private static func performLocalSignOut() async {
+    private static func performLocalSignOut(
+        clearHubWebsiteData: @MainActor (String) async throws -> Void = { try await HubWebsiteDataCleaner.clear(for: $0) }
+    ) async {
         UserDefaults.standard.removeObject(forKey: "userAppleSignInData")
         await UserData.profileHydrationRetryCoordinator.cancel()
         if isSuperTokensInitialized {
@@ -510,7 +528,7 @@ public class Rownd: NSObject {
 
         if !Bundle.main.bundlePath.hasSuffix(".appex") {
             do {
-                try await HubWebsiteDataCleaner.clear(for: config.baseUrl)
+                try await clearHubWebsiteData(config.baseUrl)
             } catch {
                 logger.error("Failed to clear Hub website data during sign-out: \(error)")
             }
@@ -1031,6 +1049,7 @@ public struct RowndSignInOptions: Encodable {
     public var intent: RowndSignInIntent?
     public var hint: String?
     internal var signInType: SignInType?
+    internal var nativePurpose: NativeSignInPurpose?
 
     public var title: String?
     public var subtitle: String?
@@ -1065,6 +1084,15 @@ internal enum RowndSignInLoginStep: String, Codable {
     case error = "error"
 }
 
+internal enum NativeSignInPurpose: String {
+    case connectAccount = "connect_account"
+}
+
+internal enum RowndSignInErrorKind: String, Encodable {
+    case disconnectedMethod = "disconnected-method"
+    case accountReview = "account-review"
+}
+
 internal struct RowndSignInJsOptions: Encodable {
     public var token: String?
     public var loginStep: RowndSignInLoginStep?
@@ -1074,6 +1102,7 @@ internal struct RowndSignInJsOptions: Encodable {
     public var signInType: SignInType?
     public var challengeId: String?
     public var userIdentifier: String?
+    var errorKind: RowndSignInErrorKind?
 
     enum CodingKeys: String, CodingKey {
         case token, intent
@@ -1083,6 +1112,15 @@ internal struct RowndSignInJsOptions: Encodable {
         case signInType = "sign_in_type"
         case challengeId = "request_id"
         case userIdentifier = "identifier"
+        case errorKind = "error_kind"
+    }
+
+    static func nativeFailure(method: SignInType, error: Error) -> Self {
+        Self(
+            loginStep: .error,
+            signInType: method,
+            errorKind: (error as? SuperTokensSignInUpRefusedError)?.hubErrorKind
+        )
     }
 }
 

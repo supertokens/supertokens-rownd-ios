@@ -416,10 +416,24 @@ import WebKit
             // This fixture has no UIKit presenter to drive a hide completion.
             source.hostController = nil
             try #require(!Rownd.isSigningOut)
-            try #require(Rownd.beginEmailChange(saved, source: source))
+            var cleanupSteps: [String] = []
+            let cleanup = Rownd.EmailChangeWebsiteCleanup(
+                clearHub: { hubURL in
+                    #expect(hubURL == server.baseURL.absoluteString)
+                    cleanupSteps.append("hub")
+                },
+                clearAuthentication: { hubURL, apiURL in
+                    #expect(hubURL == server.baseURL.absoluteString)
+                    #expect(apiURL == "https://api.example.test")
+                    #expect(Rownd.emailChangeContinuation.record?.phase == .cleaning)
+                    cleanupSteps.append("authentication")
+                }
+            )
+            try #require(Rownd.beginEmailChange(saved, source: source, websiteCleanup: cleanup))
             Rownd.getInstance().bottomSheetController.viewDidDisappear(false)
             for _ in 0..<500 where Rownd.isSigningOut { try await Task.sleep(nanoseconds: 10_000_000) }
             #expect(!Rownd.isSigningOut)
+            #expect(cleanupSteps == ["hub", "authentication"])
             #expect(Rownd.emailChangeContinuation.record?.phase == .signingIn)
             #expect(Rownd.emailChangeContinuation.record?.descriptor == saved)
             #expect(!(await SuperTokensSessionBridge.doesSessionExist()))

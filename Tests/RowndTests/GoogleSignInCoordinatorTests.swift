@@ -20,7 +20,7 @@ import Testing
 
     @Test func refusedSigninupShowsErrorAndEmitsSignInFailedWithoutCompletion() async throws {
         try await withGoogleSignInHarness { coordinator, recorder in
-            GoogleSigninupURLProtocol.responseBody = #"{"status":"SIGN_IN_UP_NOT_ALLOWED","reason":"Cannot sign in / up due to security reasons."}"#.data(using: .utf8)!
+            GoogleSigninupURLProtocol.responseBody = #"{"status":"SIGN_IN_UP_NOT_ALLOWED","reason":"SIGN_IN_METHOD_DISCONNECTED"}"#.data(using: .utf8)!
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [GoogleSigninupURLProtocol.self]
             let client = SuperTokensThirdPartySignInClient(
@@ -38,16 +38,37 @@ import Testing
             await coordinator.completeSignIn(idToken: "google-id-token", intent: nil, attemptID: attemptID)
 
             #expect(recorder.hubSteps == ["completing", "error"])
+            #expect(recorder.hubErrorKind == .disconnectedMethod)
             #expect(recorder.events.map(\.event) == [.signInFailed])
             let data = try #require(recorder.events.first?.data)
             #expect(data["reason"]??.value as? String == "SIGN_IN_UP_NOT_ALLOWED")
-            #expect(data["message"]??.value as? String == "Cannot sign in / up due to security reasons.")
+            #expect(data["message"]??.value as? String == "SIGN_IN_METHOD_DISCONNECTED")
             #expect(data["method"]??.value as? String == SignInType.google.rawValue)
+        }
+    }
+
+    @Test func managedWebViewRefusalUsesLocalizedHubErrorContract() async throws {
+        try await withGoogleSignInHarness { coordinator, recorder in
+            coordinator.signInWithGoogle = { _, _ in
+                throw SuperTokensSignInUpRefusedError(status: "SIGN_IN_UP_NOT_ALLOWED", reason: "DISCONNECT_OWNER_CHANGED")
+            }
+            let attempt = await coordinator.beginAttempt(emitsSignInStarted: false)
+            await coordinator.completeSignIn(idToken: "proof", webViewId: "webview", attemptID: attempt)
+
+            let script = try #require(recorder.webViewScripts.last)
+            #expect(script.hasPrefix("window.rownd.requestSignIn("))
+            #expect(script.contains(#""error_kind":"account-review""#))
+            #expect(script.contains(#""sign_in_type":"google""#))
+            #expect(script.contains(#""login_step":"error""#))
+            #expect(recorder.events.map(\.event) == [.signInFailed])
         }
     }
 
     @Test func okSigninupWithoutSessionFailsInsteadOfCompleting() async throws {
         try await withGoogleSignInHarness { coordinator, recorder in
+            coordinator.signInWithGoogle = { _, _ in
+                .init(status: "OK", createdNewRecipeUser: false, expectedAccessToken: "new-access-token")
+            }
             coordinator.syncAuthState = { true }
             coordinator.currentAccessToken = { nil }
 
@@ -60,8 +81,30 @@ import Testing
         }
     }
 
+    @Test func okSigninupWithOnlyTheOldSessionDoesNotComplete() async throws {
+        try await withGoogleSignInHarness { coordinator, recorder in
+            coordinator.signInWithGoogle = { _, _ in
+                .init(status: "OK", createdNewRecipeUser: false, expectedAccessToken: "new-access-token")
+            }
+            coordinator.syncAuthState = {
+                Issue.record("Must not publish the old session as a successful sign-in")
+                return true
+            }
+            coordinator.currentAccessToken = { "old-access-token" }
+
+            let attempt = await coordinator.beginAttempt(emitsSignInStarted: false)
+            await coordinator.completeSignIn(idToken: "proof", intent: nil, attemptID: attempt)
+
+            #expect(recorder.hubSteps == ["completing", "error"])
+            #expect(recorder.events.map(\.event) == [.signInFailed])
+        }
+    }
+
     @Test func failedAuthSyncFailsEvenWhenTokenExists() async throws {
         try await withGoogleSignInHarness { coordinator, recorder in
+            coordinator.signInWithGoogle = { _, _ in
+                .init(status: "OK", createdNewRecipeUser: false, expectedAccessToken: "google-access-token")
+            }
             coordinator.syncAuthState = { false }
             coordinator.currentAccessToken = { "google-access-token" }
 
@@ -428,7 +471,7 @@ import Testing
 private final class EntryPointRecordingGoogleCoordinator: GoogleSignInCoordinator, @unchecked Sendable {
     private(set) var emitsSignInStarted: [Bool] = []
 
-    override func signIn(_ intent: RowndSignInIntent?, hint: String?, emitsSignInStarted: Bool) async {
+    override func signIn(_ intent: RowndSignInIntent?, hint: String?, emitsSignInStarted: Bool, purpose: NativeSignInPurpose?) async {
         self.emitsSignInStarted.append(emitsSignInStarted)
     }
 }
@@ -436,6 +479,7 @@ private final class EntryPointRecordingGoogleCoordinator: GoogleSignInCoordinato
 private final class GoogleSignInRecorder: @unchecked Sendable {
     private let lock = NSLock()
     private var recordedHubSteps: [String] = []
+    private var recordedHubErrorKind: RowndSignInErrorKind?
     private var recordedEvents: [RowndEvent] = []
     private var recordedSignInActionDispatches = 0
     private var recordedWebViewScripts: [String] = []
@@ -460,13 +504,20 @@ private final class GoogleSignInRecorder: @unchecked Sendable {
         lock.withLock { recordedHubSteps }
     }
 
+    var hubErrorKind: RowndSignInErrorKind? {
+        lock.withLock { recordedHubErrorKind }
+    }
+
     var events: [RowndEvent] {
         lock.withLock { recordedEvents }
     }
 
     func recordHubStep(_ page: HubPageSelector, _ options: Encodable?) {
-        let step = (options as? RowndSignInJsOptions)?.loginStep?.rawValue ?? "sign-in"
-        lock.withLock { recordedHubSteps.append(step) }
+        let options = options as? RowndSignInJsOptions
+        lock.withLock {
+            recordedHubSteps.append(options?.loginStep?.rawValue ?? "sign-in")
+            if options?.loginStep == .error { recordedHubErrorKind = options?.errorKind }
+        }
     }
 
     func recordEvent(_ event: RowndEvent) {

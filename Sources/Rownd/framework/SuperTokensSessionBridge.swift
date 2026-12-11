@@ -330,6 +330,7 @@ internal enum SuperTokensSessionBridge {
     static func adoptResponseSession(
         _ tokens: SuperTokensSessionTokens,
         permit: AuthOperationPermit,
+        keeping expectedSession: SessionIdentity? = nil,
         scope: SessionAdoptionScope? = nil,
         allowReplacingExistingSession: Bool = true,
         isSignIn: Bool = true,
@@ -345,6 +346,10 @@ internal enum SuperTokensSessionBridge {
                     frontToken: tokens.frontToken
                   ) != nil,
                   let stable = stableSessionIdentity(from: tokens.accessToken),
+                  expectedSession.map({ expected in
+                      stable == expected.stable && sessionGeneration == expected.generation
+                          && SuperTokens.getAccessToken().flatMap(stableSessionIdentity) == expected.stable
+                  }) != false,
                   allowReplacingExistingSession || !SuperTokens.doesSessionExist(),
                   installSession(tokens) else {
                 return nil
@@ -358,7 +363,7 @@ internal enum SuperTokensSessionBridge {
             )
             scope?.installedIdentity = identity
             guard isAuthOperationPermitValid(permit), scope?.isValid != false else {
-                if sessionGeneration == identity.generation,
+                if expectedSession == nil, sessionGeneration == identity.generation,
                    SuperTokens.getAccessToken() == identity.accessToken {
                     sessionGeneration &+= 1
                     _ = SuperTokens.clearSessionLocally()

@@ -1,4 +1,5 @@
 import Foundation
+import JWTDecode
 
 struct SuperTokensThirdPartySignInRequest: Encodable {
     let thirdPartyId: String
@@ -6,7 +7,7 @@ struct SuperTokensThirdPartySignInRequest: Encodable {
     let oAuthTokens: OAuthTokens?
     let redirectURIInfo: RedirectURIInfo?
     var intent: String? = nil
-    var shouldTryLinkingWithSessionUser: Bool? = nil
+    let shouldTryLinkingWithSessionUser: Bool
 
     struct OAuthTokens: Encodable {
         let idToken: String
@@ -26,15 +27,18 @@ struct SuperTokensThirdPartySignInResponse {
     let status: String?
     let createdNewRecipeUser: Bool?
     let sessionTokens: SuperTokensSessionTokens?
+    let expectedAccessToken: String?
 
     init(
         status: String?,
         createdNewRecipeUser: Bool?,
-        sessionTokens: SuperTokensSessionTokens? = nil
+        sessionTokens: SuperTokensSessionTokens? = nil,
+        expectedAccessToken: String? = nil
     ) {
         self.status = status
         self.createdNewRecipeUser = createdNewRecipeUser
         self.sessionTokens = sessionTokens
+        self.expectedAccessToken = expectedAccessToken
     }
 
     var userType: UserType {
@@ -56,12 +60,18 @@ struct SuperTokensSignInUpRefusedError: Error, CustomStringConvertible {
     var description: String {
         "SuperTokens signinup returned status \(status ?? "<missing>")"
     }
+
+    var hubErrorKind: RowndSignInErrorKind? {
+        if reason == "SIGN_IN_METHOD_DISCONNECTED" { return .disconnectedMethod }
+        if reason?.hasPrefix("DISCONNECT_") == true { return .accountReview }
+        return nil
+    }
 }
 
 struct SuperTokensAppleSignInResponse {
     let status: String?
     let createdNewRecipeUser: Bool?
-    let sessionTokens: SuperTokensSessionTokens
+    let sessionTokens: SuperTokensSessionTokens?
 
     var userType: UserType {
         createdNewRecipeUser == true ? .NewUser : .ExistingUser
@@ -69,7 +79,31 @@ struct SuperTokensAppleSignInResponse {
 }
 
 struct SuperTokensThirdPartySignInClient {
-    enum ExchangeContext: Sendable { case ordinary, emailChange }
+    enum ExchangeContext: Equatable, Sendable {
+        case ordinary
+        case emailChange
+        case linkWithSessionUser(SuperTokensSessionBridge.SessionIdentity)
+
+        var linkingSession: SuperTokensSessionBridge.SessionIdentity? {
+            if case .linkWithSessionUser(let session) = self { return session }
+            return nil
+        }
+
+        @MainActor static func resolve(
+            continuingEmailChange: Bool,
+            purpose: NativeSignInPurpose?,
+            currentSession: () async -> SuperTokensSessionBridge.SessionIdentity? = {
+                await SuperTokensSessionBridge.currentSessionIdentity()
+            }
+        ) async throws -> Self {
+            if continuingEmailChange { return .emailChange }
+            guard purpose == .connectAccount else { return .ordinary }
+            guard let session = await currentSession() else {
+                throw RowndError("Connecting a sign-in method requires an active session")
+            }
+            return .linkWithSessionUser(session)
+        }
+    }
     private let apiDomainOverride: String?
     private let apiBasePathOverride: String?
     private let session: URLSession
@@ -103,7 +137,7 @@ struct SuperTokensThirdPartySignInClient {
                 oAuthTokens: .init(idToken: idToken),
                 redirectURIInfo: nil,
                 intent: continuingEmailChange ? "sign_in" : nil,
-                shouldTryLinkingWithSessionUser: continuingEmailChange ? false : nil
+                shouldTryLinkingWithSessionUser: context.linkingSession != nil
             ),
             using: continuingEmailChange ? appleSession : session,
             usesHeaderAuthMode: continuingEmailChange
@@ -111,7 +145,8 @@ struct SuperTokensThirdPartySignInClient {
         return SuperTokensThirdPartySignInResponse(
             status: result.body.status,
             createdNewRecipeUser: result.body.createdNewRecipeUser,
-            sessionTokens: continuingEmailChange ? try Self.sessionTokens(from: result.response) : nil
+            sessionTokens: continuingEmailChange ? try Self.sessionTokens(from: result.response) : nil,
+            expectedAccessToken: context == .ordinary ? try Self.requiredAccessToken(from: result.response) : context.linkingSession?.accessToken
         )
     }
 
@@ -131,22 +166,30 @@ struct SuperTokensThirdPartySignInClient {
                     redirectURIQueryParams: ["code": authorizationCode]
                 ),
                 intent: context == .emailChange ? "sign_in" : nil,
-                shouldTryLinkingWithSessionUser: context == .emailChange ? false : nil
+                shouldTryLinkingWithSessionUser: context.linkingSession != nil
             ),
             using: appleSession,
-            usesHeaderAuthMode: true
+            usesHeaderAuthMode: true,
+            accessToken: context.linkingSession?.accessToken
         )
+        let tokens: SuperTokensSessionTokens?
+        if let linkingSession = context.linkingSession {
+            tokens = try Self.linkedSessionTokens(from: result.response, keeping: linkingSession)
+        } else {
+            tokens = try Self.sessionTokens(from: result.response)
+        }
         return SuperTokensAppleSignInResponse(
             status: result.body.status,
             createdNewRecipeUser: result.body.createdNewRecipeUser,
-            sessionTokens: try Self.sessionTokens(from: result.response)
+            sessionTokens: tokens
         )
     }
 
     private func signIn(
         _ body: SuperTokensThirdPartySignInRequest,
         using session: URLSession,
-        usesHeaderAuthMode: Bool
+        usesHeaderAuthMode: Bool,
+        accessToken: String? = nil
     ) async throws -> (body: SuperTokensThirdPartySignInResponse.Body, response: HTTPURLResponse) {
         let supertokens = apiDomainOverride == nil || apiBasePathOverride == nil ? try Rownd.requireSuperTokensConfig() : nil
         let apiDomain = apiDomainOverride ?? supertokens!.apiDomain
@@ -173,6 +216,9 @@ struct SuperTokensThirdPartySignInClient {
         if usesHeaderAuthMode {
             request.setValue("header", forHTTPHeaderField: "st-auth-mode")
         }
+        if let accessToken {
+            request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+        }
         request.httpBody = try JSONEncoder().encode(body)
 
         let (data, response) = try await session.data(for: request)
@@ -193,11 +239,33 @@ struct SuperTokensThirdPartySignInClient {
         return (decodedBody, httpResponse)
     }
 
-    private static func sessionTokens(from response: HTTPURLResponse) throws -> SuperTokensSessionTokens {
-        guard let accessToken = response.headerValue(named: "st-access-token"), !accessToken.isEmpty else {
-            throw RowndError("SuperTokens signinup response did not include st-access-token")
+    private static func linkedSessionTokens(
+        from response: HTTPURLResponse,
+        keeping session: SuperTokensSessionBridge.SessionIdentity
+    ) throws -> SuperTokensSessionTokens? {
+        // Linking keeps the existing session; claim updates may return just access and front tokens.
+        guard response.headerValue(named: "st-access-token") != nil
+                || response.headerValue(named: "front-token") != nil
+                || response.headerValue(named: "st-refresh-token") != nil else { return nil }
+        let tokens = try sessionTokens(
+            from: response,
+            existingRefreshToken: SuperTokensSessionBridge.getRefreshToken(),
+            existingAntiCSRF: SuperTokensSessionBridge.getAntiCSRF()
+        )
+        guard SuperTokensSessionBridge.stableSessionIdentity(from: tokens.accessToken) == session.stable else {
+            throw RowndError("Apple sign-in returned a different session while linking")
         }
-        guard let refreshToken = response.headerValue(named: "st-refresh-token"), !refreshToken.isEmpty else {
+        return tokens
+    }
+
+    private static func sessionTokens(
+        from response: HTTPURLResponse,
+        existingRefreshToken: String? = nil,
+        existingAntiCSRF: String? = nil
+    ) throws -> SuperTokensSessionTokens {
+        let accessToken = try requiredAccessToken(from: response)
+        guard let refreshToken = response.headerValue(named: "st-refresh-token") ?? existingRefreshToken,
+              !refreshToken.isEmpty else {
             throw RowndError("SuperTokens signinup response did not include st-refresh-token")
         }
         guard let frontToken = response.headerValue(named: "front-token"), !frontToken.isEmpty else {
@@ -208,7 +276,14 @@ struct SuperTokensThirdPartySignInClient {
             accessToken: accessToken,
             refreshToken: refreshToken,
             frontToken: frontToken,
-            antiCSRF: response.headerValue(named: "anti-csrf")
+            antiCSRF: response.headerValue(named: "anti-csrf") ?? existingAntiCSRF
         )
+    }
+
+    private static func requiredAccessToken(from response: HTTPURLResponse) throws -> String {
+        guard let accessToken = response.headerValue(named: "st-access-token"), !accessToken.isEmpty else {
+            throw RowndError("SuperTokens signinup response did not include st-access-token")
+        }
+        return accessToken
     }
 }

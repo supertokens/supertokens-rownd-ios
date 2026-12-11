@@ -239,17 +239,19 @@ enum MessagePayload: Decodable {
     public struct TriggerSignInWithGoogleMessage: Codable {
         var intent: RowndSignInIntent?
         var hint: String?
+        var purpose: String?
 
         enum CodingKeys: String, CodingKey {
-            case intent, hint
+            case intent, hint, purpose
         }
     }
 
     public struct TriggerSignInWithAppleMessage: Codable {
         var intent: RowndSignInIntent?
+        var purpose: String?
 
         enum CodingKeys: String, CodingKey {
-            case intent
+            case intent, purpose
         }
     }
 

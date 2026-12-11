@@ -4,6 +4,22 @@ import Foundation
 @testable import Rownd
 
 @Suite(.serialized) struct RowndHubInteropMessageTests {
+    @Test func connectAccountPurposeSurvivesNativeProviderMessages() throws {
+        let google = try RowndHubInteropMessage.fromJson(
+            message: #"{"type":"trigger_sign_in_with_google","payload":{"purpose":"connect_account"}}"#
+        )
+        let apple = try RowndHubInteropMessage.fromJson(
+            message: #"{"type":"trigger_sign_in_with_apple","payload":{"purpose":"connect_account"}}"#
+        )
+        guard case .triggerSignInWithGoogle(let googlePayload) = google.payload,
+              case .triggerSignInWithApple(let applePayload) = apple.payload else {
+            Issue.record("Expected native provider triggers")
+            return
+        }
+        #expect(googlePayload.purpose == NativeSignInPurpose.connectAccount.rawValue)
+        #expect(applePayload.purpose == NativeSignInPurpose.connectAccount.rawValue)
+    }
+
     @Test func ordinaryLargeProfileMessageRetainsProtocolCompatibility() throws {
         let note = String(repeating: "a", count: 140000)
         let message = try RowndHubInteropMessage.fromJson(message: "{\"type\":\"user_data_update\",\"payload\":{\"data\":{\"note\":\"\(note)\"}}}")

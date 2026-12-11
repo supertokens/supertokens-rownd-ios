@@ -49,6 +49,7 @@ class AppleSignUpCoordinator: NSObject {
     @MainActor private var currentHubRequestID: UUID?
     @MainActor private var authorizationOperations: [ObjectIdentifier: UUID] = [:]
     @MainActor private var authOperationPermits: [UUID: SuperTokensSessionBridge.AuthOperationPermit] = [:]
+    @MainActor private var purpose: NativeSignInPurpose?
     var parent: Rownd?
     var intent: RowndSignInIntent?
     var cancellables = Set<AnyCancellable>()
@@ -67,6 +68,13 @@ class AppleSignUpCoordinator: NSObject {
         SuperTokensSessionBridge.AuthOperationPermit
     ) async -> SuperTokensSessionBridge.SessionIdentity? = {
         await SuperTokensSessionBridge.adoptResponseSession($0, permit: $1)
+    }
+    var adoptLinkedSessionUpdate: (
+        SuperTokensSessionTokens,
+        SuperTokensSessionBridge.AuthOperationPermit,
+        SuperTokensSessionBridge.SessionIdentity
+    ) async -> SuperTokensSessionBridge.SessionIdentity? = {
+        await SuperTokensSessionBridge.adoptResponseSession($0, permit: $1, keeping: $2)
     }
     var discardSessionIfCurrent: (SuperTokensSessionBridge.SessionIdentity) async -> Bool = {
         await SuperTokensSessionBridge.discardSessionIfCurrent($0)
@@ -136,14 +144,15 @@ class AppleSignUpCoordinator: NSObject {
         super.init()
     }
 
-    func signIn(_ intent: RowndSignInIntent?, emitsSignInStarted: Bool) {
+    func signIn(_ intent: RowndSignInIntent?, emitsSignInStarted: Bool, purpose: NativeSignInPurpose? = nil) {
         DispatchQueue.main.async { [weak self] in
-            self?.signInOnMainActor(intent, emitsSignInStarted: emitsSignInStarted)
+            self?.signInOnMainActor(intent, emitsSignInStarted: emitsSignInStarted, purpose: purpose)
         }
     }
 
-    @MainActor private func signInOnMainActor(_ intent: RowndSignInIntent?, emitsSignInStarted: Bool) {
+    @MainActor private func signInOnMainActor(_ intent: RowndSignInIntent?, emitsSignInStarted: Bool, purpose: NativeSignInPurpose?) {
         self.intent = intent
+        self.purpose = purpose
         // Create an object of the ASAuthorizationAppleIDProvider
         let appleIDProvider = ASAuthorizationAppleIDProvider()
         // Create a request
@@ -181,6 +190,7 @@ class AppleSignUpCoordinator: NSObject {
                let authCode = String(data: authorizationCode, encoding: .utf8) {
 
                 let intent = self.intent
+                let purpose = self.purpose
                 let task = Task {
                     let hubRequestID = UUID()
                     guard await self.presentHubForNativeCompletion(
@@ -193,7 +203,8 @@ class AppleSignUpCoordinator: NSObject {
                         email: email,
                         intent: intent,
                         hubRequestID: hubRequestID,
-                        operationID: operationID
+                        operationID: operationID,
+                        purpose: purpose
                     )
                 }
                 setCompletionTask(task, for: operationID)
@@ -220,7 +231,8 @@ class AppleSignUpCoordinator: NSObject {
         fullName: PersonNameComponents?,
         email: String?,
         intent: RowndSignInIntent?,
-        hubRequestID: UUID
+        hubRequestID: UUID,
+        purpose: NativeSignInPurpose? = nil
     ) async {
         let operationID = await beginOperation()
         guard await bindHubRequest(hubRequestID, to: operationID) else { return }
@@ -230,7 +242,8 @@ class AppleSignUpCoordinator: NSObject {
             email: email,
             intent: intent,
             hubRequestID: hubRequestID,
-            operationID: operationID
+            operationID: operationID,
+            purpose: purpose
         )
     }
 
@@ -257,7 +270,8 @@ class AppleSignUpCoordinator: NSObject {
         email: String?,
         intent: RowndSignInIntent?,
         hubRequestID: UUID,
-        operationID: UUID
+        operationID: UUID,
+        purpose: NativeSignInPurpose?
     ) async {
         let operationPermit = await MainActor.run { () -> SuperTokensSessionBridge.AuthOperationPermit? in
             guard let permit = self.authOperationPermits[operationID],
@@ -297,12 +311,15 @@ class AppleSignUpCoordinator: NSObject {
         }
 
         let signInResponse: SuperTokensAppleSignInResponse
-        let exchangeContext = await MainActor.run { () -> SuperTokensThirdPartySignInClient.ExchangeContext? in
+        let continuingEmailChange = await MainActor.run { () -> Bool? in
             guard self.canCommitAuthState(operationID: operationID, hubRequestID: hubRequestID, permit: operationPermit) else { return nil }
-            return self.emailChangeContext == nil ? .ordinary : .emailChange
+            return self.emailChangeContext != nil
         }
-        guard let exchangeContext else { return }
+        guard let continuingEmailChange else { return }
+        let exchangeContext: SuperTokensThirdPartySignInClient.ExchangeContext
         do {
+            exchangeContext = try await .resolve(continuingEmailChange: continuingEmailChange, purpose: purpose)
+            guard await canCommitAuthState(operationID: operationID, hubRequestID: hubRequestID, permit: operationPermit) else { return }
             signInResponse = try await signInWithApple(authorizationCode, clientType, exchangeContext)
         } catch {
             logger.error("Apple sign-in failed during SuperTokens signinup. Error: \(String(describing: error))")
@@ -318,10 +335,7 @@ class AppleSignUpCoordinator: NSObject {
                     permit: operationPermit
                 ) else { return }
                 Rownd.updateSignInForNativeCompletion(
-                    jsFnOptions: RowndSignInJsOptions(
-                        loginStep: .error,
-                        signInType: .apple
-                    ),
+                    jsFnOptions: RowndSignInJsOptions.nativeFailure(method: .apple, error: error),
                     requestID: hubRequestID
                 )
                 self.emitEvent(.signInFailed(method: .apple, error: error))
@@ -371,20 +385,26 @@ class AppleSignUpCoordinator: NSObject {
             }
         }
 
+        // Keep the response isolated until the Hub delay and dismissal have finished.
         guard await canCommitAuthState(
             operationID: operationID,
             hubRequestID: hubRequestID,
             permit: operationPermit
         ) else { return }
-        guard let sessionIdentity = await adoptResponseSession(
-            signInResponse.sessionTokens,
-            operationPermit
-        ) else {
-            guard await canCommitAuthState(
-                operationID: operationID,
-                hubRequestID: hubRequestID,
-                permit: operationPermit
-            ) else { return }
+        let linkingSession = exchangeContext.linkingSession
+        let adoptedIdentity: SuperTokensSessionBridge.SessionIdentity?
+        if let linkingSession {
+            if let tokens = signInResponse.sessionTokens {
+                adoptedIdentity = await adoptLinkedSessionUpdate(tokens, operationPermit, linkingSession)
+            } else {
+                adoptedIdentity = await isCurrentSession(linkingSession) ? linkingSession : nil
+            }
+        } else if let tokens = signInResponse.sessionTokens {
+            adoptedIdentity = await adoptResponseSession(tokens, operationPermit)
+        } else {
+            adoptedIdentity = nil
+        }
+        guard let sessionIdentity = adoptedIdentity else {
             await presentSyncFailure(
                 replacing: hubRequestID,
                 operationID: operationID,
@@ -397,7 +417,7 @@ class AppleSignUpCoordinator: NSObject {
             hubRequestID: hubRequestID,
             permit: operationPermit
         ) else {
-            _ = await discardSessionIfCurrent(sessionIdentity)
+            if linkingSession == nil { _ = await discardSessionIfCurrent(sessionIdentity) }
             return
         }
         let commitAuthState: @MainActor () -> Bool = {
@@ -408,7 +428,7 @@ class AppleSignUpCoordinator: NSObject {
             )
         }
         guard await syncAuthState(sessionIdentity, commitAuthState) else {
-            _ = await discardSessionIfCurrent(sessionIdentity)
+            if linkingSession == nil { _ = await discardSessionIfCurrent(sessionIdentity) }
             guard await canCommitAuthState(
                 operationID: operationID,
                 hubRequestID: hubRequestID,
@@ -500,14 +520,14 @@ class AppleSignUpCoordinator: NSObject {
                   self.isAuthOperationPermitCurrent(permit) else {
                 return false
             }
-            return Rownd.requestSignInForNativeCompletionFallback(
-                jsFnOptions: RowndSignInJsOptions(
-                    loginStep: .error,
-                    signInType: .apple
-                ),
+            let error = RowndError("Rownd auth state did not sync after Apple sign-in")
+            let didPresent = Rownd.requestSignInForNativeCompletionFallback(
+                jsFnOptions: RowndSignInJsOptions.nativeFailure(method: .apple, error: error),
                 replacing: completedRequestID,
                 requestID: fallbackRequestID
             )
+            if didPresent { self.emitEvent(.signInFailed(method: .apple, error: error)) }
+            return didPresent
         }
         if !didPresent {
             await clearHubRequest(fallbackRequestID, for: operationID)

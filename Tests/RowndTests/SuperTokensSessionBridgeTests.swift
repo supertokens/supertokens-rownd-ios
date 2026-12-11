@@ -140,6 +140,154 @@ import AnyCodable
         }
     }
 
+    @Test func googleLinkingSendsRotatedCredentialThroughSuperTokensInterceptor() async throws {
+        try await withMockedSuperTokensSession {
+            let original = Self.linkingTokens(expiresIn: 1800)
+            let rotated = Self.linkingTokens(expiresIn: 3600)
+            let identity = try #require(await SuperTokensSessionBridge.adoptResponseSession(
+                original, permit: SuperTokensSessionBridge.captureAuthOperationPermit()
+            ))
+            let context = try await SuperTokensThirdPartySignInClient.ExchangeContext.resolve(
+                continuingEmailChange: false, purpose: .connectAccount, currentSession: { identity }
+            )
+            #expect(Self.installLinkingTokens(rotated))
+            let originalExecutor = SuperTokensURLProtocol.networkRequestExecutor
+            defer { SuperTokensURLProtocol.networkRequestExecutor = originalExecutor }
+            SuperTokensURLProtocol.networkRequestExecutor = { request, completion in
+                let status = request.url?.path == "/auth/signinup"
+                    && request.value(forHTTPHeaderField: "Authorization") != "Bearer \(rotated.accessToken)"
+                    ? "STALE_BEARER" : "OK"
+                completion(
+                    Data("{\"status\":\"\(status)\"}".utf8),
+                    HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil),
+                    nil
+                )
+            }
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [SuperTokensURLProtocol.self]
+            let client = SuperTokensThirdPartySignInClient(
+                apiDomain: Self.supertokensConfig.apiDomain, apiBasePath: "/auth", session: URLSession(configuration: configuration)
+            )
+            let response = try await client.signInWithGoogle(idToken: "proof", context: context)
+            #expect(response.status == "OK")
+            #expect(await SuperTokensSessionBridge.currentSessionIdentity()?.stable == identity.stable)
+        }
+    }
+
+    @Test(arguments: ["google", "apple"], [UserAuthLevel.guest, .instant])
+    func returningNativeSSOAdoptsExistingAccountSession(provider: String, authLevel: UserAuthLevel) async throws {
+        try await withMockedSuperTokensSession {
+            try await Self.checkReturningNativeSSOAdoption(provider: provider, authLevel: authLevel)
+        }
+    }
+
+    @MainActor private static func checkReturningNativeSSOAdoption(provider: String, authLevel: UserAuthLevel) async throws {
+        let anonymous = linkingTokens(expiresIn: 1800)
+        let access = generateJwt(expires: Date(timeIntervalSinceNow: 3600).timeIntervalSince1970,
+                                 sessionHandle: "returning-session", userId: "returning-owner")
+        let headers = ["st-access-token": access, "st-refresh-token": "returning-refresh",
+                       "front-token": SuperTokensSessionBridge.buildFrontToken(from: access)]
+        let body = Data(#"{"status":"OK","createdNewRecipeUser":false}"#.utf8)
+
+        #expect(installLinkingTokens(anonymous))
+        let store = Context.currentContext.store
+        let (originalUser, originalAuth) = (store.state.user, store.state.auth)
+        let originalExecutor = SuperTokensURLProtocol.networkRequestExecutor
+        defer {
+            store.dispatch(SetUserState(payload: originalUser))
+            store.dispatch(SetAuthState(payload: originalAuth))
+            SuperTokensURLProtocol.networkRequestExecutor = originalExecutor
+        }
+        var user = originalUser
+        user.authLevel = authLevel
+        store.dispatch(SetUserState(payload: user))
+        store.dispatch(SetAuthState(payload: AuthState(accessToken: anonymous.accessToken)))
+
+        SuperTokensURLProtocol.networkRequestExecutor = { request, completion in
+            completion(body, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: headers), nil)
+        }
+        ThirdPartySignInURLProtocol.reset()
+        ThirdPartySignInURLProtocol.responseBody = body
+        ThirdPartySignInURLProtocol.responseHeaders = headers
+        let ordinary = URLSessionConfiguration.ephemeral
+        ordinary.protocolClasses = [SuperTokensURLProtocol.self]
+        let isolated = URLSessionConfiguration.ephemeral
+        isolated.protocolClasses = [ThirdPartySignInURLProtocol.self]
+        let client = SuperTokensThirdPartySignInClient(
+            apiDomain: supertokensConfig.apiDomain, apiBasePath: "/auth",
+            session: URLSession(configuration: ordinary), appleSession: URLSession(configuration: isolated)
+        )
+        let context = try await SuperTokensThirdPartySignInClient.ExchangeContext.resolve(continuingEmailChange: false, purpose: nil)
+
+        if provider == "google" {
+            let result = try await client.signInWithGoogle(idToken: "proof", context: context)
+            #expect(result.expectedAccessToken == access)
+        } else {
+            let result = try await client.signInWithApple(authorizationCode: "proof", clientType: "ios", context: context)
+            let tokens = try #require(result.sessionTokens)
+            #expect(await SuperTokensSessionBridge.adoptResponseSession(
+                tokens, permit: SuperTokensSessionBridge.captureAuthOperationPermit(), keeping: context.linkingSession
+            ) != nil)
+        }
+        #expect(await SuperTokensSessionBridge.getAccessToken() == access)
+        #expect(SuperTokensSessionBridge.getRefreshToken() == "returning-refresh")
+    }
+
+    @Test func linkedAdoptionAcceptsSameSessionAfterLocalTokenRotation() async throws {
+        try await withMockedSuperTokensSession {
+            let identity = try #require(await SuperTokensSessionBridge.adoptResponseSession(
+                Self.linkingTokens(expiresIn: 1800), permit: SuperTokensSessionBridge.captureAuthOperationPermit()
+            ))
+            #expect(Self.installLinkingTokens(Self.linkingTokens(expiresIn: 3600)))
+            let linked = Self.linkingTokens(expiresIn: 7200)
+            let adopted = await SuperTokensSessionBridge.adoptResponseSession(
+                linked, permit: SuperTokensSessionBridge.captureAuthOperationPermit(), keeping: identity
+            )
+            #expect(adopted?.stable == identity.stable)
+            #expect(await SuperTokensSessionBridge.getAccessToken() == linked.accessToken)
+        }
+    }
+
+    @Test func linkedAppleClaimUpdateKeepsExistingAntiCSRFWhenHeaderIsAbsent() async throws {
+        try await withMockedSuperTokensSession {
+            let identity = try #require(await SuperTokensSessionBridge.adoptResponseSession(
+                Self.linkingTokens(expiresIn: 1800), permit: SuperTokensSessionBridge.captureAuthOperationPermit()
+            ))
+            let linked = Self.linkingTokens(expiresIn: 3600)
+            ThirdPartySignInURLProtocol.reset()
+            ThirdPartySignInURLProtocol.responseBody = Data(#"{"status":"OK"}"#.utf8)
+            ThirdPartySignInURLProtocol.responseHeaders = [
+                "st-access-token": linked.accessToken, "front-token": linked.frontToken
+            ]
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [ThirdPartySignInURLProtocol.self]
+            let client = SuperTokensThirdPartySignInClient(
+                apiDomain: Self.supertokensConfig.apiDomain, apiBasePath: "/auth",
+                appleSession: URLSession(configuration: configuration)
+            )
+            let response = try await client.signInWithApple(
+                authorizationCode: "proof", clientType: "ios", context: .linkWithSessionUser(identity)
+            )
+            let tokens = try #require(response.sessionTokens)
+            let adopted = try #require(await SuperTokensSessionBridge.adoptResponseSession(
+                tokens, permit: SuperTokensSessionBridge.captureAuthOperationPermit(), keeping: identity
+            ))
+            #expect(adopted.stable == identity.stable)
+            #expect(SuperTokensSessionBridge.getAntiCSRF() == "existing-csrf")
+        }
+    }
+
+    private static func linkingTokens(expiresIn: TimeInterval) -> SuperTokensSessionTokens {
+        let accessToken = generateJwt(expires: Date().addingTimeInterval(expiresIn).timeIntervalSince1970, sessionHandle: "linking")
+        return .init(accessToken: accessToken, refreshToken: "link-refresh",
+                     frontToken: SuperTokensSessionBridge.buildFrontToken(from: accessToken), antiCSRF: "existing-csrf")
+    }
+
+    private static func installLinkingTokens(_ tokens: SuperTokensSessionTokens) -> Bool {
+        SuperTokens.installSession(accessToken: tokens.accessToken, refreshToken: tokens.refreshToken,
+                                   frontToken: tokens.frontToken, antiCSRFToken: tokens.antiCSRF)
+    }
+
     @Test func case1StaleQueuedWorkFinishesBeforeS1AndCannotDefeatTheLastInstallation() async throws {
         try await withMockedSuperTokensSession {
             let s0AccessToken = generateJwt(

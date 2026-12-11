@@ -124,7 +124,11 @@ import Testing
             }
             coordinator.waitBeforeCompletion = { recorder.append("wait") }
             coordinator.dismissHub = { _ in recorder.append("dismiss") }
-            coordinator.emitEvent = { _ in recorder.append("event") }
+            coordinator.emitEvent = { event in
+                #expect(event.event == .signInFailed)
+                #expect(event.data?["method"]??.value as? String == "apple")
+                recorder.append("sign-in-failed")
+            }
             coordinator.onUpdateUserData = { _ in recorder.append("profile") }
 
             let hubRequestID = UUID()
@@ -151,7 +155,8 @@ import Testing
                 "adopt",
                 "sync-auth",
                 "discard",
-                "hub-error"
+                "hub-error",
+                "sign-in-failed"
             ])
             #expect(identities.identities.count == 2)
             #expect(identities.identities[0] == identities.identities[1])
@@ -165,7 +170,7 @@ import Testing
         }
     }
 
-    @Test func dismissesHubBeforePublishingAuthAndEmittingSignInCompleted() async throws {
+    @Test func dismissesHubBeforeAdoptingAndPublishingAppleSession() async throws {
         try await withGlobalTestLock {
             let recorder = AppleSignInStepRecorder()
             let identityRecorder = AppleSessionIdentityRecorder()
@@ -254,6 +259,7 @@ import Testing
             }
 
             let didStartDismissal = await dismissalStarted.waitUntilOpen()
+            #expect(!recorder.steps.contains("adopt"))
             #expect(!recorder.steps.contains("sync-auth"))
             #expect(!recorder.steps.contains("sign-in-completed"))
             await allowDismissalToFinish.open()
@@ -319,7 +325,10 @@ import Testing
             }
             coordinator.waitBeforeCompletion = {}
             coordinator.dismissHub = { _ in recorder.append("dismiss") }
-            coordinator.emitEvent = { _ in Issue.record("A failed adoption must not emit completion") }
+            coordinator.emitEvent = { event in
+                #expect(event.event == .signInFailed)
+                recorder.append("sign-in-failed")
+            }
 
             let requestID = UUID()
             await MainActor.run {
@@ -341,7 +350,8 @@ import Testing
                 "hub-success",
                 "dismiss",
                 "adopt",
-                "hub-error"
+                "hub-error",
+                "sign-in-failed"
             ])
             await MainActor.run {
                 store.dispatch(SetAppConfig(payload: originalAppConfig))
@@ -362,6 +372,10 @@ import Testing
             Rownd.displayHubHandler = { _, options in
                 guard let options = options as? RowndSignInJsOptions,
                       let loginStep = options.loginStep else { return }
+                if loginStep == .error {
+                    #expect(options.signInType == .apple)
+                    #expect(options.errorKind == .disconnectedMethod)
+                }
                 recorder.append("hub-\(loginStep.rawValue)")
             }
             await MainActor.run {
@@ -374,7 +388,7 @@ import Testing
             coordinator.signInWithApple = { _, _, _ in
                 throw SuperTokensSignInUpRefusedError(
                     status: "SIGN_IN_UP_NOT_ALLOWED",
-                    reason: "Cannot sign in / up due to security reasons."
+                    reason: "SIGN_IN_METHOD_DISCONNECTED"
                 )
             }
             coordinator.onAdopt = { Issue.record("A refused signinup must not adopt a session") }
@@ -405,7 +419,7 @@ import Testing
             #expect(events.events.map(\.event) == [.signInFailed])
             let data = try #require(events.events.first?.data)
             #expect(data["reason"]??.value as? String == "SIGN_IN_UP_NOT_ALLOWED")
-            #expect(data["message"]??.value as? String == "Cannot sign in / up due to security reasons.")
+            #expect(data["message"]??.value as? String == "SIGN_IN_METHOD_DISCONNECTED")
             #expect(data["method"]??.value as? String == SignInType.apple.rawValue)
             await MainActor.run {
                 store.dispatch(SetAppConfig(payload: originalAppConfig))
@@ -2666,7 +2680,7 @@ private final class AppleSignInStepRecorder: @unchecked Sendable {
 private final class EntryPointRecordingAppleCoordinator: AppleSignUpCoordinator, @unchecked Sendable {
     private(set) var emitsSignInStarted: [Bool] = []
 
-    override func signIn(_ intent: RowndSignInIntent?, emitsSignInStarted: Bool) {
+    override func signIn(_ intent: RowndSignInIntent?, emitsSignInStarted: Bool, purpose: NativeSignInPurpose?) {
         self.emitsSignInStarted.append(emitsSignInStarted)
     }
 }
