@@ -13,6 +13,8 @@ public enum RowndEventType: String, Codable {
     case signInStarted = "sign_in_started"
     case signInCompleted = "sign_in_completed"
     case signInFailed = "sign_in_failed"
+    case signInMethodReconnected = "sign_in_method_reconnected"
+    case signInMethodReconnectFailed = "sign_in_method_reconnect_failed"
     case userUpdated = "user_updated"
     case signOut = "sign_out"
     case userData = "user_data"
@@ -28,6 +30,12 @@ public struct RowndEvent: Codable {
 }
 
 extension RowndEvent {
+    static func signInMethodReconnect(provider: NativeSignInReconnect.Provider, outcome: ReconnectOutcome) -> RowndEvent {
+        var data: [String: AnyCodable?] = ["provider": AnyCodable(provider.rawValue)]
+        if let reason = outcome.reason { data["reason"] = AnyCodable(reason) }
+        return RowndEvent(event: outcome.succeeded ? .signInMethodReconnected : .signInMethodReconnectFailed, data: data)
+    }
+
     static func signInStarted(method: SignInType) -> RowndEvent {
         RowndEvent(event: .signInStarted, data: ["method": AnyCodable(method.rawValue)])
     }

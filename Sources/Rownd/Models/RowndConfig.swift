@@ -106,6 +106,7 @@ public struct RowndConfig: Encodable {
              customizations,
              supertokens,
              linkCapabilities
+        case nativeCapabilities = "native_capabilities"
     }
 
     private struct HubSuperTokensConfig: Encodable {
@@ -145,6 +146,7 @@ public struct RowndConfig: Encodable {
         if supertokens.supportsCompactLinks {
             try container.encode(SmartLinks.linkCapabilities, forKey: .linkCapabilities)
         }
+        try container.encode(["google_reconnect", "apple_reconnect"], forKey: .nativeCapabilities)
     }
 
     func toJson() -> String {

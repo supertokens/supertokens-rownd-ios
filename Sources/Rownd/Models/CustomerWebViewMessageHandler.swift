@@ -93,6 +93,7 @@ class CustomerWebViewMessageHandler: NSObject, WKScriptMessageHandler {
             case .triggerSignInWithGoogle:
                 var signInWithGoogleMessage: CustomerMessagePayload.TriggerSignInWithGoogleMessage
                 if case .triggerSignInWithGoogle(let message) = hubMessage.payload {
+                    guard message.purpose != "reconnect" else { return }
                     signInWithGoogleMessage = message
                     Rownd.googleSignInCoordinator.signIn(
                         webViewId: self.webViewId,

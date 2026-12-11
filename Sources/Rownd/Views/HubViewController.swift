@@ -81,7 +81,11 @@ public class HubViewController: UIViewController, HubViewProtocol, BottomSheetHo
     }
 
     @MainActor public func loadNewPage(targetPage: HubPageSelector, jsFnOptions: Encodable?) {
+        if targetPage != .manageAccount, let presentationRequestID {
+            Rownd.cancelReconnect(requestID: presentationRequestID)
+        }
         self.targetPage = targetPage
+        self.hubWebController.jsFunctionArgsAsJson = "{}"
 
         if targetPage == .deepLink {
             guard isViewLoaded else { return }

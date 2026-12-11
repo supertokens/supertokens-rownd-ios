@@ -25,6 +25,180 @@ import Testing
         "anti-csrf": "apple-anti-csrf"
     ]
 
+    @Test(arguments: NativeSignInReconnect.Provider.allCases)
+    func reconnectUsesProviderTransportAndReturnsNoSession(_ provider: NativeSignInReconnect.Provider) async throws {
+        try await withGlobalTestLock {
+            ThirdPartySignInURLProtocol.reset()
+            ThirdPartySignInURLProtocol.responseHeaders = Self.appleSessionHeaders
+            ThirdPartySignInURLProtocol.responseBody = Self.reconnectResponse(provider: provider.rawValue)
+            let session = Self.reconnectSession("default")
+            let appleSession = Self.reconnectSession("isolated")
+            defer { session.invalidateAndCancel(); appleSession.invalidateAndCancel() }
+            let client = SuperTokensThirdPartySignInClient(
+                apiDomain: "https://auth.example.com", apiBasePath: "/auth", session: session, appleSession: appleSession
+            )
+            try await Self.reconnect(provider, client: client)
+
+            let request = try #require(ThirdPartySignInURLProtocol.lastRequest)
+            #expect(request.url?.path == "/auth/signinup")
+            #expect(request.value(forHTTPHeaderField: "rid") == "thirdparty")
+            #expect(request.value(forHTTPHeaderField: "fdi-version") == "4.1")
+            #expect(request.value(forHTTPHeaderField: "X-Test-Session") == "isolated")
+            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer existing-access-token")
+            #expect(request.value(forHTTPHeaderField: "st-auth-mode") == "header")
+            let body = try #require(ThirdPartySignInURLProtocol.lastRequestBody)
+            let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            #expect(json["thirdPartyId"] as? String == provider.rawValue)
+            #expect(json["shouldTryLinkingWithSessionUser"] as? Bool == true)
+            #expect(json["reconnect"] as? [String: String] == ["method_id": "method", "expected_user_id": "user"])
+            #expect(json["intent"] == nil)
+            if provider == .apple {
+                #expect(json["clientType"] as? String == "ios")
+                let redirect = try #require(json["redirectURIInfo"] as? [String: Any])
+                #expect(redirect["redirectURIQueryParams"] as? [String: String] == ["code": "proof"])
+            } else {
+                #expect(json["oAuthTokens"] as? [String: String] == ["id_token": "proof"])
+            }
+        }
+    }
+
+    @Test(arguments: [
+        ("someone-else", "google", "public", "thirdparty", "SIGN_IN_METHOD_ACCOUNT_CHANGED"),
+        ("user", "apple", "public", "thirdparty", "SIGN_IN_METHOD_OPERATION_INCOMPLETE"),
+        ("user", "google", "other-tenant", "thirdparty", "SIGN_IN_METHOD_OPERATION_INCOMPLETE"),
+        ("user", "google", "public", "passwordless", "SIGN_IN_METHOD_OPERATION_INCOMPLETE")
+    ])
+    func reconnectRejectsUnprovenResults(user: String, provider: String, tenant: String, recipe: String, reason: String) async throws {
+        try await withGlobalTestLock {
+            ThirdPartySignInURLProtocol.reset()
+            ThirdPartySignInURLProtocol.responseBody = Self.reconnectResponse(
+                provider: provider, user: user, tenant: tenant, recipe: recipe
+            )
+            let session = Self.reconnectSession("default")
+            defer { session.invalidateAndCancel() }
+            let client = SuperTokensThirdPartySignInClient(apiDomain: "https://auth.example.com", apiBasePath: "/auth", appleSession: session)
+            do {
+                try await Self.reconnect(.google, client: client)
+                Issue.record("Unverified reconnect was accepted")
+            } catch {
+                #expect(ReconnectOutcome(error: error).reason == reason)
+            }
+        }
+    }
+
+    @Test(arguments: ["team blue/east", nil, "  "] as [String?])
+    func reconnectRequiresTenantBeforeSendingAndEncodesPath(_ tenant: String?) async throws {
+        try await withGlobalTestLock {
+            ThirdPartySignInURLProtocol.reset()
+            ThirdPartySignInURLProtocol.responseBody = Self.reconnectResponse(provider: "apple", tenant: tenant ?? "public")
+            let session = Self.reconnectSession("isolated")
+            defer { session.invalidateAndCancel() }
+            let client = SuperTokensThirdPartySignInClient(
+                apiDomain: "https://auth.example.com", apiBasePath: "/auth", appleSession: session
+            )
+            let marker = try #require(ReconnectMarker(methodId: "method", expectedUserId: "user"))
+            let identity = SuperTokensSessionBridge.SessionIdentity(
+                accessToken: "token", generation: 1, stable: .init(sessionHandle: "session", userId: "user", tenantId: tenant)
+            )
+            if tenant == "team blue/east" {
+                _ = try await client.signInWithApple(authorizationCode: "proof", clientType: "ios", context: .reconnect(marker, identity))
+                #expect(ThirdPartySignInURLProtocol.lastRequest?.url?.absoluteString == "https://auth.example.com/auth/team%20blue%2Feast/signinup")
+            } else {
+                do {
+                    _ = try await client.signInWithApple(authorizationCode: "proof", clientType: "ios", context: .reconnect(marker, identity))
+                    Issue.record("Missing or blank reconnect tenant was accepted")
+                } catch {
+                    #expect(ReconnectOutcome(error: error).reason == "SIGN_IN_METHOD_RECONNECT_INVALID_REQUEST")
+                }
+                #expect(ThirdPartySignInURLProtocol.lastRequest == nil)
+            }
+        }
+    }
+
+    @Test(arguments: [
+        "SIGN_IN_METHOD_RECONNECT_UNAVAILABLE", "SIGN_IN_METHOD_RECONNECT_INVALID_REQUEST",
+        "SIGN_IN_METHOD_ACCOUNT_CHANGED", "SIGN_IN_METHOD_RECONNECT_NOT_FOUND", "SIGN_IN_METHOD_DISCONNECT_PENDING",
+        "SIGN_IN_METHOD_REAUTHENTICATION_REQUIRED", "SIGN_IN_METHOD_EMAIL_CHANGE_PENDING",
+        "SIGN_IN_METHOD_RETAINED_EMAIL_REQUIRED", "SIGN_IN_METHOD_RECONNECT_IDENTITY_MISMATCH",
+        "SIGN_IN_METHOD_RECONNECT_CONFLICT", "SIGN_IN_METHOD_OPERATION_INCOMPLETE",
+        "DISCONNECT_OWNER_CHANGED", "DISCONNECT_POLICY_INVALID", "SIGN_IN_METHOD_DISCONNECTED"
+    ])
+    func reconnectRelaysEachServerDenial(_ reason: String) async throws {
+        try await withGlobalTestLock {
+            ThirdPartySignInURLProtocol.reset()
+            ThirdPartySignInURLProtocol.responseBody = Data(#"{"status":"SIGN_IN_UP_NOT_ALLOWED","reason":"\#(reason)"}"#.utf8)
+            let session = Self.reconnectSession("default")
+            defer { session.invalidateAndCancel() }
+            let client = SuperTokensThirdPartySignInClient(apiDomain: "https://auth.example.com", apiBasePath: "/auth", appleSession: session)
+            do {
+                try await Self.reconnect(.google, client: client)
+                Issue.record("A reconnect denial was accepted")
+            } catch {
+                let notice = ReconnectNotice(provider: .google, outcome: ReconnectOutcome(error: error))
+                let json = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(notice)) as? [String: String])
+                #expect(json == ["sign_in_method_notice": "reconnect-failed", "reason": reason, "provider": "google"])
+            }
+        }
+    }
+
+    @Test(arguments: NativeSignInReconnect.Provider.allCases)
+    func earlyUnauthorizedRecoversWithoutReplayingProviderProof(_ provider: NativeSignInReconnect.Provider) async throws {
+        try await withGlobalTestLock {
+            try await Self.checkUnauthorized(provider)
+        }
+    }
+
+    @MainActor private static func checkUnauthorized(_ provider: NativeSignInReconnect.Provider) async throws {
+        ThirdPartySignInURLProtocol.reset()
+        ThirdPartySignInURLProtocol.responseStatusCode = 401
+        let session = reconnectSession("test")
+        defer { session.invalidateAndCancel() }
+        let client = SuperTokensThirdPartySignInClient(
+            apiDomain: "https://auth.example.com", apiBasePath: "/auth", session: session, appleSession: session
+        )
+        let marker = try #require(ReconnectMarker(methodId: "method", expectedUserId: "user"))
+        var notices: [ReconnectOutcome] = []
+        let operation = NativeSignInReconnect(
+            provider: provider, marker: marker, session: existingSession, isActive: { true }, finish: { notices.append($0) }
+        )
+        var exchanges = 0
+        var recoveries: [SuperTokensSessionBridge.SessionIdentity] = []
+        await operation.exchange({ _ in
+            exchanges += 1
+            try await reconnect(provider, client: client)
+        }, currentToken: { $0 }, recoverSession: { recoveries.append($0) })
+        #expect(exchanges == 1)
+        #expect(recoveries == [existingSession])
+        #expect(notices.map(\.reason) == ["UNAUTHORISED"])
+    }
+
+    private static func reconnect(_ provider: NativeSignInReconnect.Provider, client: SuperTokensThirdPartySignInClient) async throws {
+        let marker = try #require(ReconnectMarker(methodId: "method", expectedUserId: "user"))
+        let context = SuperTokensThirdPartySignInClient.ExchangeContext.reconnect(marker, existingSession)
+        switch provider {
+        case .google:
+            let result = try await client.signInWithGoogle(idToken: "proof", context: context)
+            #expect(result.sessionTokens == nil)
+            #expect(result.expectedAccessToken == nil)
+        case .apple:
+            let result = try await client.signInWithApple(authorizationCode: "proof", clientType: "ios", context: context)
+            #expect(result.sessionTokens == nil)
+        }
+    }
+
+    private static func reconnectSession(_ label: String) -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ThirdPartySignInURLProtocol.self]
+        configuration.httpAdditionalHeaders = ["X-Test-Session": label]
+        return URLSession(configuration: configuration)
+    }
+
+    private static func reconnectResponse(
+        provider: String, user: String = "user", tenant: String = "public", recipe: String = "thirdparty"
+    ) -> Data {
+        Data(#"{"status":"OK","createdNewRecipeUser":false,"user":{"id":"\#(user)","loginMethods":[{"recipeId":"\#(recipe)","tenantIds":["\#(tenant)"],"thirdParty":{"id":"\#(provider)"}}]}}"#.utf8)
+    }
+
     @Test(arguments: ["google", "apple"])
     func continuationProviderExchangeRequestsExistingAccountWithoutLinking(_ provider: String) async throws {
         try await withGlobalTestLock {

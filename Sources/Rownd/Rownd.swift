@@ -27,6 +27,7 @@ public class Rownd: NSObject {
         inst)
     @MainActor private var _bottomSheetController: BottomSheetViewController?
     @MainActor private var activeHubRequestID: UUID?
+    @MainActor private var nativeReconnect: NativeReconnectLease?
     @MainActor private var presentedHubRequestID: UUID?
     @MainActor private var dismissingHubRequestID: UUID?
     @MainActor private var pendingHubRequest: HubPresentationRequest?
@@ -545,6 +546,77 @@ public class Rownd: NSObject {
         inst.displayHub(.manageAccount)
     }
 
+    private struct NativeReconnectLease {
+        let id = UUID()
+        let requestID: UUID
+        let permit: SuperTokensSessionBridge.AuthOperationPermit
+    }
+
+    @MainActor static func releaseInvalidatedReconnect() {
+        if let lease = inst.nativeReconnect, !SuperTokensSessionBridge.isAuthOperationPermitValid(lease.permit) {
+            inst.nativeReconnect = nil
+        }
+    }
+
+    @MainActor static func cancelReconnect(requestID: UUID) {
+        if inst.nativeReconnect?.requestID == requestID { inst.nativeReconnect = nil }
+    }
+
+    @MainActor static func reconnectSignInMethod(
+        _ provider: NativeSignInReconnect.Provider,
+        marker: ReconnectMarker?,
+        requestID: UUID
+    ) async {
+        releaseInvalidatedReconnect()
+        guard isNativeHubRequestActive(requestID), inst.nativeReconnect == nil,
+              inst.dismissingHubRequestID == nil,
+              !isSigningOut else { return }
+        let lease = NativeReconnectLease(requestID: requestID, permit: SuperTokensSessionBridge.captureAuthOperationPermit())
+        inst.nativeReconnect = lease
+        var handedOffToApple = false
+        defer { if !handedOffToApple { release() } }
+
+        func release() {
+            if inst.nativeReconnect?.id == lease.id { inst.nativeReconnect = nil }
+        }
+
+        func isActive() -> Bool {
+            inst.nativeReconnect?.id == lease.id && isNativeHubRequestActive(requestID)
+                && inst.dismissingHubRequestID == nil && !isSigningOut
+                && !Task.isCancelled && SuperTokensSessionBridge.isAuthOperationPermitValid(lease.permit)
+        }
+
+        func finish(_ outcome: ReconnectOutcome) {
+            defer { release() }
+            guard isActive() else { return }
+            if outcome.succeeded { Context.currentContext.store.dispatch(UserData.fetch()) }
+            inst.displayHubOnMainActor(
+                .manageAccount, jsFnOptions: ReconnectNotice(provider: provider, outcome: outcome), requestID: UUID()
+            )
+            RowndEventEmitter.emit(.signInMethodReconnect(provider: provider, outcome: outcome))
+        }
+
+        guard let marker else { finish(.invalidRequest); return }
+        let session: SuperTokensSessionBridge.SessionIdentity?
+        do {
+            session = try await SuperTokensSessionBridge.reconnectSessionIdentity()
+        } catch {
+            finish(.generalError)
+            return
+        }
+        guard let session else { finish(.sessionExpired); return }
+        guard isActive() else { return }
+        guard session.stable.userId == marker.expectedUserId else { finish(.accountChanged); return }
+
+        let operation = NativeSignInReconnect(
+            provider: provider, marker: marker, session: session, isActive: isActive, finish: finish, cancel: release
+        )
+        switch provider {
+        case .google: await googleSignInCoordinator.reconnect(operation)
+        case .apple: handedOffToApple = await appleSignUpCoordinator.reconnect(operation)
+        }
+    }
+
     /// Registers a `WKWebView` instance with Rownd, injecting JavaScript bindings and
     /// setting up a message handler to enable communication between the web content and native Swift code.
     ///
@@ -835,6 +907,9 @@ public class Rownd: NSObject {
                 Self.emailChangeContinuation.clear()
             }
         }
+        if let lease = nativeReconnect, lease.requestID != requestID || page != .manageAccount {
+            Self.cancelReconnect(requestID: lease.requestID)
+        }
         activeHubRequestID = requestID
         if let displayHubHandler = Rownd.displayHubHandler {
             displayHubHandler(page, jsFnOptions)
@@ -886,9 +961,11 @@ public class Rownd: NSObject {
             return
         }
         dismissingHubRequestID = requestID
+        Self.cancelReconnect(requestID: requestID)
     }
 
     @MainActor private func hubDidDisappear(requestID: UUID) {
+        Self.cancelReconnect(requestID: requestID)
         Self.emailChangeContinuation.dismissed(owner: requestID)
         if activeHubRequestID == requestID {
             activeHubRequestID = nil

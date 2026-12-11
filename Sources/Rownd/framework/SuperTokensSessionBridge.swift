@@ -120,6 +120,20 @@ internal enum SuperTokensSessionBridge {
         }
     }
 
+    static func reconnectSessionIdentity() async throws -> SessionIdentity? {
+        let result: Result<SessionIdentity?, AuthenticationError> = await onSessionQueue {
+            guard let accessToken = SuperTokens.getAccessToken(),
+                  let stable = stableSessionIdentity(from: accessToken) else {
+                if SuperTokens.getRefreshToken()?.isEmpty == false {
+                    return .failure(.serverError(details: "Could not read the active session for reconnect; retry"))
+                }
+                return .success(nil)
+            }
+            return .success(SessionIdentity(accessToken: accessToken, generation: sessionGeneration, stable: stable))
+        }
+        return try result.get()
+    }
+
     static func claimCurrentSession(matching stableIdentity: StableSessionIdentity) async -> SessionIdentity? {
         await onSessionQueue {
             guard let accessToken = SuperTokens.getAccessToken(),
@@ -182,6 +196,7 @@ internal enum SuperTokensSessionBridge {
         authOperationLock.lock()
         authOperationGeneration &+= 1
         authOperationLock.unlock()
+        Task { @MainActor in Rownd.releaseInvalidatedReconnect() }
     }
 
     static func captureVerificationOwnership() -> VerificationOwnership {
@@ -205,6 +220,7 @@ internal enum SuperTokensSessionBridge {
         authOperationGeneration &+= 1
         verificationAuthEpoch &+= 1
         authOperationLock.unlock()
+        Task { @MainActor in Rownd.releaseInvalidatedReconnect() }
     }
 
     @MainActor
@@ -413,6 +429,42 @@ internal enum SuperTokensSessionBridge {
 
     static func attemptRefresh() async -> Bool {
         await attemptRefresh(refreshSession: SuperTokens.attemptRefreshingSession)
+    }
+
+    static func refreshForReconnect(keeping identity: SessionIdentity) async {
+        await onSessionQueue {
+            let store = storage()
+            guard sessionGeneration == identity.generation,
+                  store.get(accessTokenStorageKey) == identity.accessToken else { return }
+            _ = try? SuperTokens.attemptRefreshingSession()
+            if store.get(accessTokenStorageKey).flatMap(stableSessionIdentity) != identity.stable {
+                sessionGeneration &+= 1
+            }
+        }
+    }
+
+    static func applyReconnectClaimUpdate(
+        accessToken: String,
+        frontToken: String,
+        antiCSRF: String?,
+        keeping identity: SessionIdentity,
+        permit: AuthOperationPermit
+    ) async {
+        await onSessionQueue {
+            guard !Task.isCancelled, isAuthOperationPermitValid(permit),
+                  sessionGeneration == identity.generation,
+                  stableSessionIdentity(from: accessToken) == identity.stable,
+                  validatedUserId(accessToken: accessToken, frontToken: frontToken) == identity.stable.userId,
+                  let refresh = SuperTokens.getRefreshToken(), !refresh.isEmpty else { return }
+            let currentAntiCSRF = SuperTokens.getAntiCSRF()
+            // A newer refresh of the same session wins over these older response headers.
+            guard storage().get(accessTokenStorageKey) == identity.accessToken,
+                  SuperTokens.getRefreshToken() == refresh else { return }
+            _ = SuperTokens.installSession(
+                accessToken: accessToken, refreshToken: refresh, frontToken: frontToken,
+                antiCSRFToken: antiCSRF.flatMap { $0.isEmpty ? nil : $0 } ?? currentAntiCSRF
+            )
+        }
     }
 
     static func attemptRefresh(refreshSession: @escaping () throws -> Bool) async -> Bool {

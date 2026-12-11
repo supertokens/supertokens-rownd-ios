@@ -60,6 +60,33 @@ class GoogleSignInCoordinator: NSObject {
         await signIn(intent, hint: nil, emitsSignInStarted: true)
     }
 
+    @MainActor func reconnect(_ operation: NativeSignInReconnect) async {
+        let config = Context.currentContext.store.state.appConfig.config?.hub?.auth?.signInMethods?.google
+        guard config?.enabled == true,
+              let iosClientId = config?.iosClientId, !iosClientId.isEmpty,
+              let serverClientId = config?.serverClientId, !serverClientId.isEmpty,
+              let callback = URL(string: iosClientId.split(separator: ".").reversed().joined(separator: ".") + "://"),
+              UIApplication.shared.canOpenURL(callback) else {
+            operation.finish(.providerUnavailable)
+            return
+        }
+        guard var presenter = parent.getRootViewController() else {
+            operation.finish(.incomplete)
+            return
+        }
+        while let presented = presenter.presentedViewController { presenter = presented }
+
+        GIDSignIn.sharedInstance.configuration = GIDConfiguration(clientID: iosClientId, serverClientID: serverClientId)
+        do {
+            let result = try await GIDSignIn.sharedInstance.signIn(withPresenting: presenter, hint: nil)
+            await operation.submitCredential(result.user.idToken?.tokenString) { token, current in
+                _ = try await self.signInWithGoogle(token, .reconnect(operation.marker, current))
+            }
+        } catch {
+            operation.handleCredentialError(error)
+        }
+    }
+
     func defaultSignInFlow() {
         logger.error("Falling back to default sign flow")
         Rownd.requestSignIn(RowndSignInOptions(intent: intent))
