@@ -823,6 +823,7 @@ public class HubWebViewController: UIViewController, WKUIDelegate {
 
     func invalidate() {
         guard !isInvalidated else { return }
+        cancelReconnect()
         isInvalidated = true
         emailChangeAuthenticationContext = nil
         invalidateNativeEmailVerificationRequests()
@@ -1028,6 +1029,7 @@ extension HubWebViewController: WKScriptMessageHandler, WKNavigationDelegate {
     }
 
     public func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation) {
+        cancelReconnect()
         invalidateNativeEmailVerificationRequests()
     }
 
@@ -1073,7 +1075,7 @@ extension HubWebViewController: WKScriptMessageHandler, WKNavigationDelegate {
                    let expectedURL = try? webView.url?.absoluteString.asJsonString() {
                     continuation = "if (window.location.href !== \(expectedURL)) { return; } window.__rowndEmailChangeResume = \(json);"
                 }
-                self.evaluateJavaScript(code: "(() => { \(continuation) rownd.user.manageAccount(); return true; })()", webView: webView)
+                self.evaluateJavaScript(code: "(() => { \(continuation) rownd.user.manageAccount(\(self.jsFunctionArgsAsJson)); return true; })()", webView: webView)
             case .deepLink:
                 break
             case .none:
@@ -1112,6 +1114,26 @@ extension HubWebViewController: WKScriptMessageHandler, WKNavigationDelegate {
             }
         """
         evaluateJavaScript(code: code, webView: webView)
+    }
+
+    private func reconnect(_ provider: NativeSignInReconnect.Provider, marker: ReconnectMarker?) {
+        guard let controller = hubViewController as? HubViewController,
+              controller.targetPage == .manageAccount,
+              let requestID = controller.presentationRequestID else { return }
+        Task { @MainActor [weak self, weak controller] in
+            guard self?.isInvalidated == false, controller?.targetPage == .manageAccount,
+                  controller?.presentationRequestID == requestID else { return }
+            let continuation = Rownd.emailChangeContinuation
+            guard !(continuation.owner == requestID
+                    && continuation.validate(configuration: Rownd.emailChangeConfiguration)) else { return }
+            await Rownd.reconnectSignInMethod(provider, marker: marker, requestID: requestID)
+        }
+    }
+
+    private func cancelReconnect() {
+        if let requestID = (hubViewController as? HubViewController)?.presentationRequestID {
+            Rownd.cancelReconnect(requestID: requestID)
+        }
     }
 
     public func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -1257,6 +1279,10 @@ extension HubWebViewController: WKScriptMessageHandler, WKNavigationDelegate {
                 if case .triggerSignInWithApple(let message) = hubMessage.payload {
                     signInWithAppleMessage = message
                 }
+                if let message = signInWithAppleMessage, message.purpose == "reconnect" {
+                    reconnect(.apple, marker: ReconnectMarker(methodId: message.methodId, expectedUserId: message.expectedUserId))
+                    return
+                }
                 var options = RowndSignInOptions(intent: signInWithAppleMessage?.intent)
                 options.nativePurpose = signInWithAppleMessage?.purpose.flatMap(NativeSignInPurpose.init(rawValue:))
                 Rownd.requestSignIn(
@@ -1269,6 +1295,10 @@ extension HubWebViewController: WKScriptMessageHandler, WKNavigationDelegate {
                 var signInWithGoogleMessage: MessagePayload.TriggerSignInWithGoogleMessage?
                 if case .triggerSignInWithGoogle(let message) = hubMessage.payload {
                     signInWithGoogleMessage = message
+                }
+                if let message = signInWithGoogleMessage, message.purpose == "reconnect" {
+                    reconnect(.google, marker: ReconnectMarker(methodId: message.methodId, expectedUserId: message.expectedUserId))
+                    return
                 }
                 var options = RowndSignInOptions(intent: signInWithGoogleMessage?.intent, hint: signInWithGoogleMessage?.hint)
                 options.nativePurpose = signInWithGoogleMessage?.purpose.flatMap(NativeSignInPurpose.init(rawValue:))

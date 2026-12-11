@@ -314,6 +314,64 @@ import WebKit
         }
     }
 
+    @Test func reconnectIsDeliveredInSameManageAccountAfterCancellingResumedEmailChange() async throws {
+        try await withSession {
+            let server = try await LocalHTTPServer.start()
+            defer { server.stop() }
+            Rownd.config.baseUrl = server.baseURL.absoluteString
+            let owner = Self.presentOwnedSignIn()
+            _ = await SuperTokensSessionBridge.adoptResponseSession(
+                Self.tokens, permit: SuperTokensSessionBridge.captureAuthOperationPermit()
+            )
+            Context.currentContext.store.dispatch(SetAuthState(payload: AuthState(accessToken: Self.tokens.accessToken)))
+            #expect(Rownd.emailChangeAuthenticationAdopted(owner: owner))
+            Rownd.getInstance().bottomSheetController.viewDidDisappear(false)
+            Rownd.resumeEmailChange(after: owner)
+
+            let source = try #require(Rownd.getInstance().bottomSheetController.controller as? HubViewController)
+            let controller = source.hubWebController
+            let web = controller.webView
+            #expect(source.targetPage == .manageAccount)
+            #expect(controller.isEmailChangePresentation)
+            try await Self.loadFixturePage(in: source, server: server)
+            _ = try await web.evaluateJavaScript("""
+                window.rownd = {user:{manageAccount(){
+                    window.draft = window.__rowndEmailChangeResume;
+                    delete window.__rowndEmailChangeResume;
+                }}}; true;
+                """)
+            controller.webViewOnLoad(webView: web, targetPage: .manageAccount, jsFnOptions: nil)
+            for _ in 0..<100 {
+                if try await web.evaluateJavaScript("Boolean(window.draft)") as? Bool == true { break }
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            #expect(try await web.evaluateJavaScript("window.draft?.request_id") as? String == Self.descriptor.requestId)
+            #expect(Rownd.emailChangeContinuation.record == nil)
+            #expect((Rownd.getInstance().bottomSheetController.controller as? HubViewController)?.hubWebController === controller)
+
+            var notice: [String: String]?
+            Rownd.displayHubHandler = { page, options in
+                guard page == .manageAccount, let json = try? options?.asJsonString() else { return }
+                notice = try? JSONDecoder().decode([String: String].self, from: Data(json.utf8))
+            }
+            _ = try await web.evaluateJavaScript("""
+                delete window.draft;
+                window.webkit.messageHandlers.rowndIosSDK.postMessage(JSON.stringify({
+                    type: 'trigger_sign_in_with_google', payload: {purpose: 'reconnect'}
+                })); true;
+                """)
+            for _ in 0..<100 {
+                if notice != nil { break }
+                try await Task.sleep(nanoseconds: 10_000_000)
+            }
+            #expect(notice == [
+                "sign_in_method_notice": "reconnect-failed",
+                "provider": "google",
+                "reason": "SIGN_IN_METHOD_RECONNECT_INVALID_REQUEST"
+            ])
+        }
+    }
+
     @Test func resumedFormIsDeliveredOnceAndNeverReinjectedIntoAnotherPresentation() async throws {
         try await withSession {
             let server = try await LocalHTTPServer.start()

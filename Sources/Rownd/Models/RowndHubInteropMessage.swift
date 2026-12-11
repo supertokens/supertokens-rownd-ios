@@ -240,18 +240,26 @@ enum MessagePayload: Decodable {
         var intent: RowndSignInIntent?
         var hint: String?
         var purpose: String?
+        var methodId: String?
+        var expectedUserId: String?
 
         enum CodingKeys: String, CodingKey {
             case intent, hint, purpose
+            case methodId = "method_id"
+            case expectedUserId = "expected_user_id"
         }
     }
 
     public struct TriggerSignInWithAppleMessage: Codable {
         var intent: RowndSignInIntent?
         var purpose: String?
+        var methodId: String?
+        var expectedUserId: String?
 
         enum CodingKeys: String, CodingKey {
             case intent, purpose
+            case methodId = "method_id"
+            case expectedUserId = "expected_user_id"
         }
     }
 

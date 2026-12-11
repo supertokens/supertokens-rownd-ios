@@ -6,6 +6,14 @@ import WebKit
 @testable import Rownd
 
 @Suite(.serialized) struct HubNavigationTests {
+    @Test @MainActor func changingHubPageClearsPreviousReconnectNotice() {
+        let hub = HubViewController()
+        hub.loadNewPage(targetPage: .manageAccount, jsFnOptions: ReconnectNotice(provider: .google, outcome: .reconnected))
+        #expect(hub.hubWebController.jsFunctionArgsAsJson.contains("reconnected"))
+        hub.loadNewPage(targetPage: .signIn, jsFnOptions: nil)
+        #expect(hub.hubWebController.jsFunctionArgsAsJson == "{}")
+    }
+
     @Test @MainActor func cancelledNavigationDoesNotShowOfflinePage() {
         let controller = HubWebViewController()
         let webView = HubWebViewSpy()
