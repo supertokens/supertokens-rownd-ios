@@ -715,6 +715,7 @@ public class Rownd: NSObject {
     internal static func reconcileStartupSession(
         persistState: @escaping @MainActor (RowndState) -> Bool = { $0.saveImmediately() }
     ) async -> Bool {
+        await SuperTokensSessionBridge.migratePlaintextRefreshToken()
         for _ in 0..<3 {
             if let identity = await SuperTokensSessionBridge.currentSessionIdentity() {
                 if await SuperTokensSessionBridge.syncRowndAuthStateFromSuperTokens(

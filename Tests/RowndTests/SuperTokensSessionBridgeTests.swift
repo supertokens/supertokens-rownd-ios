@@ -4001,20 +4001,9 @@ final class InMemorySessionStore: TokenStorage, SuperTokensSessionStorage, @unch
     }
 }
 
-private final class RecordingSessionStorage: SuperTokensSessionStorage {
-    private(set) var removedKeys: [String] = []
-
-    func get(_ key: String) -> String? {
-        nil
-    }
-
-    func set(_ key: String, value: String) -> Bool {
-        true
-    }
-
-    func remove(_ key: String) -> Bool {
-        removedKeys.append(key)
-        return true
+extension SuperTokensSessionStorage where Self: TokenStorage {
+    func read(_ key: String) -> StoredSessionValue {
+        (self as TokenStorage).get(key).map(StoredSessionValue.value) ?? .missing
     }
 }
 

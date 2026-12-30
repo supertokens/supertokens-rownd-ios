@@ -178,6 +178,11 @@ internal enum SuperTokensSessionBridge {
         SuperTokens.getRefreshToken()
     }
 
+    /// Moves a refresh token that an earlier release saved to UserDefaults into the Keychain, or removes an outdated copy.
+    static func migratePlaintextRefreshToken() async {
+        await onSessionQueue { _ = storage().read(refreshTokenStorageKey) }
+    }
+
     static func getFrontToken() -> String? {
         SuperTokens.getFrontToken()
     }
@@ -1328,8 +1333,17 @@ private actor SessionQueueExecutor {
     }
 }
 
+internal enum StoredSessionValue: Equatable {
+    case value(String)
+    case missing
+    case unreadable(OSStatus)
+
+    /// The value may exist, but the device has to be unlocked before it can be read.
+    var isLocked: Bool { self == .unreadable(errSecInteractionNotAllowed) }
+}
+
 internal protocol SuperTokensSessionStorage {
-    func get(_ key: String) -> String?
+    func read(_ key: String) -> StoredSessionValue
 
     @discardableResult
     func set(_ key: String, value: String) -> Bool
@@ -1338,74 +1352,105 @@ internal protocol SuperTokensSessionStorage {
     func remove(_ key: String) -> Bool
 }
 
-private struct SuperTokensKeychainSessionStorage: SuperTokensSessionStorage {
+extension SuperTokensSessionStorage {
+    func get(_ key: String) -> String? {
+        guard case .value(let value) = read(key) else { return nil }
+        return value
+    }
+}
+
+internal struct SessionKeychain {
+    var copy: (_ query: [String: Any]) -> (status: OSStatus, data: Data?) = { query in
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        return (status, result as? Data)
+    }
+    var add: (_ item: [String: Any]) -> OSStatus = { SecItemAdd($0 as CFDictionary, nil) }
+    var update: (_ query: [String: Any], _ attributes: [String: Any]) -> OSStatus = {
+        SecItemUpdate($0 as CFDictionary, $1 as CFDictionary)
+    }
+    var delete: (_ query: [String: Any]) -> OSStatus = { SecItemDelete($0 as CFDictionary) }
+}
+
+internal struct SuperTokensKeychainSessionStorage: SuperTokensSessionStorage {
     private let service: String
     private let accessGroup: String?
+    private let keychain: SessionKeychain
 
-    init(apiDomain: String?, apiBasePath: String?, accessGroup: String?) {
+    init(apiDomain: String?, apiBasePath: String?, accessGroup: String?, keychain: SessionKeychain = SessionKeychain()) {
         self.service = Self.serviceName(apiDomain: apiDomain, apiBasePath: apiBasePath)
         self.accessGroup = accessGroup
+        self.keychain = keychain
     }
 
-    func get(_ key: String) -> String? {
+    // Releases up to 0.4.0 saved a token to UserDefaults when the Keychain refused it. supertokens-ios has always
+    // preferred the Keychain's value, so the copy only matters when the Keychain has none.
+    func read(_ key: String) -> StoredSessionValue {
+        let stored = readKeychain(key)
+        switch stored {
+        case .value:
+            UserDefaults.standard.removeObject(forKey: key)
+            return stored
+        case .unreadable:
+            return stored
+        case .missing:
+            guard let plaintext = UserDefaults.standard.string(forKey: key) else { return .missing }
+            // Only add, so that a token saved since the read is never replaced.
+            let status = add(key, data: Data(plaintext.utf8))
+            guard status == errSecSuccess || status == errSecDuplicateItem else { return .unreadable(status) }
+            let migrated = readKeychain(key)
+            if case .value = migrated {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+            return migrated
+        }
+    }
+
+    private func readKeychain(_ key: String) -> StoredSessionValue {
         var query = baseQuery(key)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
 
-        var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess,
-              let data = result as? Data else {
-            return UserDefaults.standard.string(forKey: key)
+        let result = keychain.copy(query)
+        guard result.status != errSecItemNotFound else { return .missing }
+        guard result.status == errSecSuccess else { return .unreadable(result.status) }
+        guard let data = result.data, let value = String(data: data, encoding: .utf8) else {
+            return .unreadable(errSecDecode)
         }
-
-        return String(data: data, encoding: .utf8)
+        return .value(value)
     }
 
     @discardableResult
     func set(_ key: String, value: String) -> Bool {
         guard let data = value.data(using: .utf8) else { return false }
 
-        let query = baseQuery(key)
-        let updateStatus = SecItemUpdate(
-            query as CFDictionary,
-            [kSecValueData as String: data] as CFDictionary
-        )
-
-        if updateStatus == errSecSuccess {
-            UserDefaults.standard.removeObject(forKey: key)
-            return true
+        let update = { keychain.update(baseQuery(key), [kSecValueData as String: data]) }
+        var status = update()
+        if status == errSecItemNotFound {
+            status = add(key, data: data)
+        }
+        if status == errSecDuplicateItem {
+            status = update()
+        }
+        guard status == errSecSuccess else {
+            logger.error("Could not store a session token in the Keychain. OSStatus: \(status)")
+            return false
         }
 
-        guard updateStatus == errSecItemNotFound else { return setLegacyFallback(key, value: value) }
+        UserDefaults.standard.removeObject(forKey: key)
+        return true
+    }
 
-        var addQuery = query
-        addQuery[kSecValueData as String] = data
-        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-
-        let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
-        if addStatus == errSecSuccess {
-            UserDefaults.standard.removeObject(forKey: key)
-            return true
-        }
-
-        if addStatus == errSecDuplicateItem {
-            let retryStatus = SecItemUpdate(
-                query as CFDictionary,
-                [kSecValueData as String: data] as CFDictionary
-            )
-            if retryStatus == errSecSuccess {
-                UserDefaults.standard.removeObject(forKey: key)
-                return true
-            }
-        }
-
-        return setLegacyFallback(key, value: value)
+    private func add(_ key: String, data: Data) -> OSStatus {
+        var item = baseQuery(key)
+        item[kSecValueData as String] = data
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        return keychain.add(item)
     }
 
     @discardableResult
     func remove(_ key: String) -> Bool {
-        let status = SecItemDelete(baseQuery(key) as CFDictionary)
+        let status = keychain.delete(baseQuery(key))
         UserDefaults.standard.removeObject(forKey: key)
         return status == errSecSuccess || status == errSecItemNotFound
     }
@@ -1422,12 +1467,6 @@ private struct SuperTokensKeychainSessionStorage: SuperTokensSessionStorage {
         }
 
         return query
-    }
-
-    private func setLegacyFallback(_ key: String, value: String) -> Bool {
-        guard accessGroup == nil else { return false }
-        UserDefaults.standard.set(value, forKey: key)
-        return true
     }
 
     private static func serviceName(apiDomain: String?, apiBasePath: String?) -> String {
