@@ -15,6 +15,7 @@ class AppStateListener {
     init() {
         nc.addObserver(self, selector: #selector(appMovedToBackground), name: UIApplication.didEnterBackgroundNotification, object: nil)
         nc.addObserver(self, selector: #selector(appBecameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
+        nc.addObserver(self, selector: #selector(deviceUnlocked), name: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil)
     }
 
     @objc func appMovedToBackground() {
@@ -26,6 +27,14 @@ class AppStateListener {
 
     @objc func appBecameActive() {
         Task {
+            await Rownd.finishDeferredStartupReconciliation()
+            await Rownd.fetchInitialForegroundProfileIfNeeded()
+        }
+    }
+
+    @objc func deviceUnlocked() {
+        Task {
+            guard await Rownd.finishDeferredStartupReconciliation() else { return }
             await Rownd.fetchInitialForegroundProfileIfNeeded()
         }
     }

@@ -95,9 +95,16 @@ internal enum SuperTokensSessionBridge {
     static func getAccessTokenForAuthentication() async throws -> String? {
         let result = await onSessionQueue {
             let token = SuperTokens.getAccessToken()
-            return (token: token, canRetry: SuperTokens.getRefreshToken()?.isEmpty == false)
+            return (
+                token: token,
+                isLocked: token == nil && isSessionLocked(in: storage()),
+                canRetry: token == nil && mayHaveRefreshTokenOnQueue()
+            )
         }
-        if result.token == nil && result.canRetry {
+        if result.isLocked {
+            throw AuthenticationError.serverError(details: "Session is unavailable until the device is unlocked; retry later")
+        }
+        if result.canRetry {
             // The native getter suppresses refresh errors. Preserve Rownd's public
             // contract: temporary failures throw, while an absent session returns nil.
             throw AuthenticationError.serverError(details: "Session refresh failed temporarily; retry when the service is available")
@@ -124,7 +131,7 @@ internal enum SuperTokensSessionBridge {
         let result: Result<SessionIdentity?, AuthenticationError> = await onSessionQueue {
             guard let accessToken = SuperTokens.getAccessToken(),
                   let stable = stableSessionIdentity(from: accessToken) else {
-                if SuperTokens.getRefreshToken()?.isEmpty == false {
+                if mayHaveRefreshTokenOnQueue() {
                     return .failure(.serverError(details: "Could not read the active session for reconnect; retry"))
                 }
                 return .success(nil)
@@ -176,6 +183,36 @@ internal enum SuperTokensSessionBridge {
 
     static func getRefreshToken() -> String? {
         SuperTokens.getRefreshToken()
+    }
+
+    /// Moves a refresh token that an earlier release saved to UserDefaults into the Keychain, or removes an outdated copy.
+    static func migratePlaintextRefreshToken() async {
+        await onSessionQueue { _ = storage().read(refreshTokenStorageKey) }
+    }
+
+    /// Whether a session may be stored but can't be read until the device is unlocked.
+    /// supertokens-ios reports this as a missing token, and up to 0.5.4 also as a missing session.
+    static func isSessionLocked() async -> Bool {
+        await onSessionQueue { isSessionLocked(in: storage()) }
+    }
+
+    private static func isSessionLocked(in storage: SuperTokensSessionStorage) -> Bool {
+        [accessTokenStorageKey, refreshTokenStorageKey].contains { storage.read($0).isLocked }
+    }
+
+    static func mayHaveSession() async -> Bool {
+        await onSessionQueue { SuperTokens.doesSessionExist() || isSessionLocked(in: storage()) }
+    }
+
+    static func mayHaveRefreshToken() async -> Bool {
+        await onSessionQueue { mayHaveRefreshTokenOnQueue() }
+    }
+
+    /// False only if the refresh token is known to be missing, so that a locked device is never taken for a sign-out.
+    private static func mayHaveRefreshTokenOnQueue() -> Bool {
+        if SuperTokens.getRefreshToken()?.isEmpty == false { return true }
+        let storage = storage()
+        return isSessionLocked(in: storage) || storage.get(refreshTokenStorageKey)?.isEmpty == false
     }
 
     static func getFrontToken() -> String? {
@@ -254,15 +291,20 @@ internal enum SuperTokensSessionBridge {
         )
     }
 
-    private static func storedAccessToken(_ endpoint: NativeEmailVerificationEndpoint) -> String? {
-        let storage = storageOverride ?? SuperTokensKeychainSessionStorage(
+    private static func storage(for endpoint: NativeEmailVerificationEndpoint) -> SuperTokensSessionStorage {
+        storageOverride ?? SuperTokensKeychainSessionStorage(
             apiDomain: endpoint.apiDomain, apiBasePath: endpoint.apiBasePath, accessGroup: endpoint.keychainAccessGroup
         )
-        return storage.get(accessTokenStorageKey)
     }
 
+    private static func storedAccessToken(_ endpoint: NativeEmailVerificationEndpoint) -> String? {
+        storage(for: endpoint).get(accessTokenStorageKey)
+    }
+
+    /// Also true while credentials may be stored but the device is locked.
     private static func hasStoredCredentials(_ endpoint: NativeEmailVerificationEndpoint) -> Bool {
-        storedAccessToken(endpoint)?.isEmpty == false
+        isSessionLocked(in: storage(for: endpoint))
+            || storedAccessToken(endpoint)?.isEmpty == false
             || SuperTokens.getRefreshToken()?.isEmpty == false
             || SuperTokens.getFrontToken()?.isEmpty == false
     }
@@ -509,12 +551,14 @@ internal enum SuperTokensSessionBridge {
     private static func probeSessionWithServer(_ start: NativeEmailVerificationStart) async -> ServerSessionValidation {
         await onSessionQueue {
             guard !Task.isCancelled, ownsVerification(start.ownership) else { return .superseded }
+            guard !isSessionLocked(in: storage(for: start.endpoint)) else { return .indeterminate }
             guard hasStoredCredentials(start.endpoint) else { return .revoked }
             guard storedAccessToken(start.endpoint).flatMap(stableSessionIdentity) == start.owner else {
                 return .superseded
             }
             let refreshed = (try? SuperTokens.attemptRefreshingSession()) == true
             guard ownsVerification(start.ownership) else { return .superseded }
+            guard !isSessionLocked(in: storage(for: start.endpoint)) else { return .indeterminate }
             // The SDK clears credentials before throwing on 401, but keeps them on a
             // transport error or 5xx. Don't use getters that can trigger another refresh.
             guard hasStoredCredentials(start.endpoint) else { return .revoked }
@@ -683,7 +727,17 @@ internal enum SuperTokensSessionBridge {
 
         if sessionAlreadyExists {
             let previousAccessToken = SuperTokens.getAccessToken()
-            let previousRefreshToken = storage.get(refreshTokenStorageKey)
+            let previousRefreshToken: String?
+            switch storage.read(refreshTokenStorageKey) {
+            case .value(let token):
+                previousRefreshToken = token
+            case .missing:
+                previousRefreshToken = nil
+            case .unreadable(let status):
+                // Without the current token, a failed refresh would be rolled back by deleting it.
+                logger.warning("Skipping SuperTokens session bootstrap because the current refresh token could not be read. OSStatus: \(status)")
+                return false
+            }
             guard storage.set(refreshTokenStorageKey, value: refreshToken) else {
                 logger.warning("Skipping SuperTokens session bootstrap because the refresh token could not be stored")
                 return false
@@ -723,12 +777,12 @@ internal enum SuperTokensSessionBridge {
         // storage back on any write failure, and returns true only on a fully
         // successful write. The token identity was already checked by validatedUserId
         // above, so a successful install needs no separate read-back verification.
-        guard SuperTokens.installSession(
+        guard installResponseSession(SuperTokensSessionTokens(
             accessToken: accessToken,
             refreshToken: refreshToken,
             frontToken: adoptedFrontToken,
-            antiCSRFToken: antiCSRF
-        ) else {
+            antiCSRF: antiCSRF
+        )) else {
             logger.warning("Skipping SuperTokens session bootstrap because the session could not be installed")
             return false
         }
@@ -1128,6 +1182,7 @@ internal enum SuperTokensSessionBridge {
             let session = await onSessionQueue {
                 (generation: sessionGeneration, accessToken: SuperTokens.getAccessToken())
             }
+            if session.accessToken == nil, await isSessionLocked() { return false }
             let requiresCommitPermission = !hasCommittedState
             let expectedAccessTokenForAttempt = expectedAccessToken
             let shouldRecordSignIn = isSignIn && !hasRecordedSignIn
@@ -1268,7 +1323,9 @@ internal enum SuperTokensSessionBridge {
     }
 
     private static func installResponseSession(_ tokens: SuperTokensSessionTokens) -> Bool {
-        SuperTokens.installSession(
+        // Up to 0.5.4 installSession clears the stored session when a write fails, and items can be deleted while locked.
+        guard !isSessionLocked(in: storage()) else { return false }
+        return SuperTokens.installSession(
             accessToken: tokens.accessToken,
             refreshToken: tokens.refreshToken,
             frontToken: tokens.frontToken,
@@ -1328,8 +1385,17 @@ private actor SessionQueueExecutor {
     }
 }
 
+internal enum StoredSessionValue: Equatable {
+    case value(String)
+    case missing
+    case unreadable(OSStatus)
+
+    /// The value may exist, but the device has to be unlocked before it can be read.
+    var isLocked: Bool { self == .unreadable(errSecInteractionNotAllowed) }
+}
+
 internal protocol SuperTokensSessionStorage {
-    func get(_ key: String) -> String?
+    func read(_ key: String) -> StoredSessionValue
 
     @discardableResult
     func set(_ key: String, value: String) -> Bool
@@ -1338,74 +1404,105 @@ internal protocol SuperTokensSessionStorage {
     func remove(_ key: String) -> Bool
 }
 
-private struct SuperTokensKeychainSessionStorage: SuperTokensSessionStorage {
+extension SuperTokensSessionStorage {
+    func get(_ key: String) -> String? {
+        guard case .value(let value) = read(key) else { return nil }
+        return value
+    }
+}
+
+internal struct SessionKeychain {
+    var copy: (_ query: [String: Any]) -> (status: OSStatus, data: Data?) = { query in
+        var result: AnyObject?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        return (status, result as? Data)
+    }
+    var add: (_ item: [String: Any]) -> OSStatus = { SecItemAdd($0 as CFDictionary, nil) }
+    var update: (_ query: [String: Any], _ attributes: [String: Any]) -> OSStatus = {
+        SecItemUpdate($0 as CFDictionary, $1 as CFDictionary)
+    }
+    var delete: (_ query: [String: Any]) -> OSStatus = { SecItemDelete($0 as CFDictionary) }
+}
+
+internal struct SuperTokensKeychainSessionStorage: SuperTokensSessionStorage {
     private let service: String
     private let accessGroup: String?
+    private let keychain: SessionKeychain
 
-    init(apiDomain: String?, apiBasePath: String?, accessGroup: String?) {
+    init(apiDomain: String?, apiBasePath: String?, accessGroup: String?, keychain: SessionKeychain = SessionKeychain()) {
         self.service = Self.serviceName(apiDomain: apiDomain, apiBasePath: apiBasePath)
         self.accessGroup = accessGroup
+        self.keychain = keychain
     }
 
-    func get(_ key: String) -> String? {
+    // Releases up to 0.4.0 saved a token to UserDefaults when the Keychain refused it. supertokens-ios has always
+    // preferred the Keychain's value, so the copy only matters when the Keychain has none.
+    func read(_ key: String) -> StoredSessionValue {
+        let stored = readKeychain(key)
+        switch stored {
+        case .value:
+            UserDefaults.standard.removeObject(forKey: key)
+            return stored
+        case .unreadable:
+            return stored
+        case .missing:
+            guard let plaintext = UserDefaults.standard.string(forKey: key) else { return .missing }
+            // Only add, so that a token saved since the read is never replaced.
+            let status = add(key, data: Data(plaintext.utf8))
+            guard status == errSecSuccess || status == errSecDuplicateItem else { return .unreadable(status) }
+            let migrated = readKeychain(key)
+            if case .value = migrated {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+            return migrated
+        }
+    }
+
+    private func readKeychain(_ key: String) -> StoredSessionValue {
         var query = baseQuery(key)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
 
-        var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess,
-              let data = result as? Data else {
-            return UserDefaults.standard.string(forKey: key)
+        let result = keychain.copy(query)
+        guard result.status != errSecItemNotFound else { return .missing }
+        guard result.status == errSecSuccess else { return .unreadable(result.status) }
+        guard let data = result.data, let value = String(data: data, encoding: .utf8) else {
+            return .unreadable(errSecDecode)
         }
-
-        return String(data: data, encoding: .utf8)
+        return .value(value)
     }
 
     @discardableResult
     func set(_ key: String, value: String) -> Bool {
         guard let data = value.data(using: .utf8) else { return false }
 
-        let query = baseQuery(key)
-        let updateStatus = SecItemUpdate(
-            query as CFDictionary,
-            [kSecValueData as String: data] as CFDictionary
-        )
-
-        if updateStatus == errSecSuccess {
-            UserDefaults.standard.removeObject(forKey: key)
-            return true
+        let update = { keychain.update(baseQuery(key), [kSecValueData as String: data]) }
+        var status = update()
+        if status == errSecItemNotFound {
+            status = add(key, data: data)
+        }
+        if status == errSecDuplicateItem {
+            status = update()
+        }
+        guard status == errSecSuccess else {
+            logger.error("Could not store a session token in the Keychain. OSStatus: \(status)")
+            return false
         }
 
-        guard updateStatus == errSecItemNotFound else { return setLegacyFallback(key, value: value) }
+        UserDefaults.standard.removeObject(forKey: key)
+        return true
+    }
 
-        var addQuery = query
-        addQuery[kSecValueData as String] = data
-        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-
-        let addStatus = SecItemAdd(addQuery as CFDictionary, nil)
-        if addStatus == errSecSuccess {
-            UserDefaults.standard.removeObject(forKey: key)
-            return true
-        }
-
-        if addStatus == errSecDuplicateItem {
-            let retryStatus = SecItemUpdate(
-                query as CFDictionary,
-                [kSecValueData as String: data] as CFDictionary
-            )
-            if retryStatus == errSecSuccess {
-                UserDefaults.standard.removeObject(forKey: key)
-                return true
-            }
-        }
-
-        return setLegacyFallback(key, value: value)
+    private func add(_ key: String, data: Data) -> OSStatus {
+        var item = baseQuery(key)
+        item[kSecValueData as String] = data
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        return keychain.add(item)
     }
 
     @discardableResult
     func remove(_ key: String) -> Bool {
-        let status = SecItemDelete(baseQuery(key) as CFDictionary)
+        let status = keychain.delete(baseQuery(key))
         UserDefaults.standard.removeObject(forKey: key)
         return status == errSecSuccess || status == errSecItemNotFound
     }
@@ -1422,12 +1519,6 @@ private struct SuperTokensKeychainSessionStorage: SuperTokensSessionStorage {
         }
 
         return query
-    }
-
-    private func setLegacyFallback(_ key: String, value: String) -> Bool {
-        guard accessGroup == nil else { return false }
-        UserDefaults.standard.set(value, forKey: key)
-        return true
     }
 
     private static func serviceName(apiDomain: String?, apiBasePath: String?) -> String {

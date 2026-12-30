@@ -114,6 +114,10 @@ private final class InMemorySuperTokensSessionStorage: TokenStorage, SuperTokens
         values[name]
     }
 
+    func read(_ key: String) -> StoredSessionValue {
+        values[key].map(StoredSessionValue.value) ?? .missing
+    }
+
     func set(_ name: String, value: String) -> Bool {
         values[name] = value
         return true

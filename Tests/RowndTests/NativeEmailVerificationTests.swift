@@ -955,7 +955,7 @@ import Testing
         let server = try await LocalHTTPServer.start { request in
             switch request.path {
             case "/auth/plugin/rownd/user": return .init(headers: [:], body: profileBody)
-            case "/auth/session/refresh": return .init(statusCode: adopt ? 401 : 200, headers: [:])
+            case "/auth/session/refresh": return adopt ? .init(statusCode: 401, headers: [:]) : Self.refreshResponse(keeping: s0)
             case "/auth/signout": return .init()
             default: return response
             }
@@ -1411,7 +1411,7 @@ import Testing
     func failedOrReplayedVerificationNeverInstallsOrFollowsRedirects(_ status: Int) async throws {
         let s0 = Self.token("s0")
         let server = try await LocalHTTPServer.start { request in
-            if request.path == "/auth/session/refresh" { return .init(headers: [:]) }
+            if request.path == "/auth/session/refresh" { return Self.refreshResponse(keeping: s0) }
             return .init(statusCode: status, headers: [
                 "Location": "/must-not-follow",
                 "St-Access-Token": s0,
@@ -1455,6 +1455,14 @@ import Testing
             "Front-Token": SuperTokensSessionBridge.buildFrontToken(from: replacement),
             "Anti-Csrf": "issued-csrf"
         ], body: body)
+    }
+
+    private static func refreshResponse(keeping accessToken: String) -> LocalHTTPServer.Response {
+        .init(headers: [
+            "St-Access-Token": accessToken,
+            "St-Refresh-Token": "refresh-s0",
+            "Front-Token": SuperTokensSessionBridge.buildFrontToken(from: accessToken)
+        ])
     }
 
     private func signIn(_ accessToken: String) async throws {

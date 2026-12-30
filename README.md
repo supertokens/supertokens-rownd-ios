@@ -556,14 +556,14 @@ Assuming a user is signed-in, returns a valid access token, refreshing the curre
 
 By default, this function will return `nil` if an access token cannot be returned, either because the user is not signed in or because the refresh token is invalid.
 
-If an access token cannot be returned due to a temporary condition (e.g., inaccessible network), this function will throw an `AuthenticationError` indicating the failure reason (e.g., server or network error).
+If an access token cannot be returned due to a temporary condition (e.g., inaccessible network or a locked device), this function will throw an `AuthenticationError` indicating the failure reason (e.g., server or network error).
 
 You may also set `throwIfMissing` to `true` to force an error to be thrown if an access token cannot be returned. This will provide more granular reasons for the failure. The possible error cases for `AuthenticationError` are:
 
 - `.noAccessTokenPresent` - the user is not signed in
 - `.invalidRefreshToken(details: String)` - the refresh token was invalid (e.g., the token was expired, revoked, or a previous exchange failed to complete successfully). The user will be signed out.
 - `.networkConnectionFailure(details: String)` - a network condition prevented the token from being refreshed, even after several retries and should be re-attempted later
-- `.serverError(details: String)` - a server error occurred, or the SDK could not persist compatibility state for the current SuperTokens session; you should try again later
+- `.serverError(details: String)` - a server error occurred, the SDK could not persist compatibility state for the current SuperTokens session, or the session can't be read until the device is unlocked; you should try again later
 
 Example:
 

@@ -37,6 +37,7 @@ public class Rownd: NSObject {
     internal static var customerWebViews = CustomerWebViewManager()
     @MainActor private static var instantUsers: InstantUsers?
     internal static var isSuperTokensInitialized = false
+    @MainActor private static var isStartupReconciliationDeferred = false
     private static let smartLinkStateLock = NSLock()
     private static let signOutLock = NSLock()
     private static var pendingSignOutCount = 0
@@ -715,6 +716,7 @@ public class Rownd: NSObject {
     internal static func reconcileStartupSession(
         persistState: @escaping @MainActor (RowndState) -> Bool = { $0.saveImmediately() }
     ) async -> Bool {
+        await SuperTokensSessionBridge.migratePlaintextRefreshToken()
         for _ in 0..<3 {
             if let identity = await SuperTokensSessionBridge.currentSessionIdentity() {
                 if await SuperTokensSessionBridge.syncRowndAuthStateFromSuperTokens(
@@ -727,10 +729,15 @@ public class Rownd: NSObject {
                 continue
             }
 
+            if await SuperTokensSessionBridge.isSessionLocked() {
+                await MainActor.run { isStartupReconciliationDeferred = true }
+                return false
+            }
+
             // getAccessToken() also returns nil when refresh fails temporarily.
             // The native SDK retains refresh credentials on those failures and
             // removes them on a definitive rejection; don't persist a logout yet.
-            if SuperTokensSessionBridge.getRefreshToken()?.isEmpty == false {
+            if await SuperTokensSessionBridge.mayHaveRefreshToken() {
                 return false
             }
 
@@ -759,6 +766,30 @@ public class Rownd: NSObject {
             }
         }
         return false
+    }
+
+    /// Finishes the startup reconciliation that a locked device deferred, once its session can be read.
+    /// A process started in the background can later be opened by the user without starting again.
+    @discardableResult
+    internal static func finishDeferredStartupReconciliation() async -> Bool {
+        guard await MainActor.run(body: { isStartupReconciliationDeferred }),
+              await !SuperTokensSessionBridge.isSessionLocked(),
+              await MainActor.run(body: { () -> Bool in
+                  defer { isStartupReconciliationDeferred = false }
+                  return isStartupReconciliationDeferred
+              }) else { return false }
+
+        let store = Context.currentContext.store
+        if await MainActor.run(body: { !store.state.auth.isAuthenticated }) {
+            // Before the first unlock after a restart, the saved state couldn't be read either.
+            let appConfig = await MainActor.run { store.state.appConfig }
+            await inst.inflateStoreCache()
+            if appConfig.id != nil {
+                await MainActor.run { store.dispatch(SetAppConfig(payload: appConfig)) }
+            }
+        }
+        await reconcileStartupSession()
+        return true
     }
 
     internal static func fetchInitialForegroundProfileIfNeeded(

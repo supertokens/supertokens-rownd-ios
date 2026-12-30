@@ -103,7 +103,7 @@ struct LegacySessionMigrationClient {
 }
 
 struct LegacySessionMigrationDependencies {
-    var doesSuperTokensSessionExist: () async -> Bool = SuperTokensSessionBridge.doesSessionExist
+    var doesSuperTokensSessionExist: () async -> Bool = SuperTokensSessionBridge.mayHaveSession
     var bootstrapSession: (SuperTokensSessionTokens, LegacyMigrationAttempt) async -> Bool = { tokens, attempt in
         guard await attempt.isCurrent else { return false }
         guard await SuperTokensSessionBridge.adoptResponseSession(
