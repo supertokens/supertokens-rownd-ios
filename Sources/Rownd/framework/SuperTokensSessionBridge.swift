@@ -183,6 +183,31 @@ internal enum SuperTokensSessionBridge {
         await onSessionQueue { _ = storage().read(refreshTokenStorageKey) }
     }
 
+    /// Whether a session may be stored but can't be read until the device is unlocked.
+    /// supertokens-ios reports this as a missing token, and up to 0.5.4 also as a missing session.
+    static func isSessionLocked() async -> Bool {
+        await onSessionQueue { isSessionLocked(in: storage()) }
+    }
+
+    private static func isSessionLocked(in storage: SuperTokensSessionStorage) -> Bool {
+        [accessTokenStorageKey, refreshTokenStorageKey].contains { storage.read($0).isLocked }
+    }
+
+    static func mayHaveSession() async -> Bool {
+        await onSessionQueue { SuperTokens.doesSessionExist() || isSessionLocked(in: storage()) }
+    }
+
+    static func mayHaveRefreshToken() async -> Bool {
+        await onSessionQueue { mayHaveRefreshTokenOnQueue() }
+    }
+
+    /// False only if the refresh token is known to be missing, so that a locked device is never taken for a sign-out.
+    private static func mayHaveRefreshTokenOnQueue() -> Bool {
+        if SuperTokens.getRefreshToken()?.isEmpty == false { return true }
+        let storage = storage()
+        return isSessionLocked(in: storage) || storage.get(refreshTokenStorageKey)?.isEmpty == false
+    }
+
     static func getFrontToken() -> String? {
         SuperTokens.getFrontToken()
     }
@@ -1133,6 +1158,7 @@ internal enum SuperTokensSessionBridge {
             let session = await onSessionQueue {
                 (generation: sessionGeneration, accessToken: SuperTokens.getAccessToken())
             }
+            if session.accessToken == nil, await isSessionLocked() { return false }
             let requiresCommitPermission = !hasCommittedState
             let expectedAccessTokenForAttempt = expectedAccessToken
             let shouldRecordSignIn = isSignIn && !hasRecordedSignIn
