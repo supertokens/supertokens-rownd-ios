@@ -95,9 +95,16 @@ internal enum SuperTokensSessionBridge {
     static func getAccessTokenForAuthentication() async throws -> String? {
         let result = await onSessionQueue {
             let token = SuperTokens.getAccessToken()
-            return (token: token, canRetry: SuperTokens.getRefreshToken()?.isEmpty == false)
+            return (
+                token: token,
+                isLocked: token == nil && isSessionLocked(in: storage()),
+                canRetry: token == nil && mayHaveRefreshTokenOnQueue()
+            )
         }
-        if result.token == nil && result.canRetry {
+        if result.isLocked {
+            throw AuthenticationError.serverError(details: "Session is unavailable until the device is unlocked; retry later")
+        }
+        if result.canRetry {
             // The native getter suppresses refresh errors. Preserve Rownd's public
             // contract: temporary failures throw, while an absent session returns nil.
             throw AuthenticationError.serverError(details: "Session refresh failed temporarily; retry when the service is available")
@@ -124,7 +131,7 @@ internal enum SuperTokensSessionBridge {
         let result: Result<SessionIdentity?, AuthenticationError> = await onSessionQueue {
             guard let accessToken = SuperTokens.getAccessToken(),
                   let stable = stableSessionIdentity(from: accessToken) else {
-                if SuperTokens.getRefreshToken()?.isEmpty == false {
+                if mayHaveRefreshTokenOnQueue() {
                     return .failure(.serverError(details: "Could not read the active session for reconnect; retry"))
                 }
                 return .success(nil)
@@ -284,15 +291,20 @@ internal enum SuperTokensSessionBridge {
         )
     }
 
-    private static func storedAccessToken(_ endpoint: NativeEmailVerificationEndpoint) -> String? {
-        let storage = storageOverride ?? SuperTokensKeychainSessionStorage(
+    private static func storage(for endpoint: NativeEmailVerificationEndpoint) -> SuperTokensSessionStorage {
+        storageOverride ?? SuperTokensKeychainSessionStorage(
             apiDomain: endpoint.apiDomain, apiBasePath: endpoint.apiBasePath, accessGroup: endpoint.keychainAccessGroup
         )
-        return storage.get(accessTokenStorageKey)
     }
 
+    private static func storedAccessToken(_ endpoint: NativeEmailVerificationEndpoint) -> String? {
+        storage(for: endpoint).get(accessTokenStorageKey)
+    }
+
+    /// Also true while credentials may be stored but the device is locked.
     private static func hasStoredCredentials(_ endpoint: NativeEmailVerificationEndpoint) -> Bool {
-        storedAccessToken(endpoint)?.isEmpty == false
+        isSessionLocked(in: storage(for: endpoint))
+            || storedAccessToken(endpoint)?.isEmpty == false
             || SuperTokens.getRefreshToken()?.isEmpty == false
             || SuperTokens.getFrontToken()?.isEmpty == false
     }
@@ -539,12 +551,14 @@ internal enum SuperTokensSessionBridge {
     private static func probeSessionWithServer(_ start: NativeEmailVerificationStart) async -> ServerSessionValidation {
         await onSessionQueue {
             guard !Task.isCancelled, ownsVerification(start.ownership) else { return .superseded }
+            guard !isSessionLocked(in: storage(for: start.endpoint)) else { return .indeterminate }
             guard hasStoredCredentials(start.endpoint) else { return .revoked }
             guard storedAccessToken(start.endpoint).flatMap(stableSessionIdentity) == start.owner else {
                 return .superseded
             }
             let refreshed = (try? SuperTokens.attemptRefreshingSession()) == true
             guard ownsVerification(start.ownership) else { return .superseded }
+            guard !isSessionLocked(in: storage(for: start.endpoint)) else { return .indeterminate }
             // The SDK clears credentials before throwing on 401, but keeps them on a
             // transport error or 5xx. Don't use getters that can trigger another refresh.
             guard hasStoredCredentials(start.endpoint) else { return .revoked }

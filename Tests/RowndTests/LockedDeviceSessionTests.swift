@@ -97,6 +97,58 @@ import UIKit
         }
     }
 
+    // MARK: Reading tokens
+
+    @Test func authenticatorReportsLockedStorageAsTemporary() async throws {
+        try await withSignedInDevice { device, _, token in
+            let authenticator = Authenticator(persistState: { _ in true })
+            device.lock()
+            await self.expectTemporaryFailure { _ = try await authenticator.getValidToken() }
+            await self.expectTemporaryFailure { _ = try await authenticator.refreshToken() }
+            await self.expectTemporaryFailure { _ = try await SuperTokensSessionBridge.reconnectSessionIdentity() }
+
+            device.unlock()
+            let recovered = try await authenticator.getValidToken()
+            #expect(recovered.accessToken == token)
+
+            device.reset()
+            FrontToken.clearInMemoryCache()
+            await #expect(throws: AuthenticationError.noAccessTokenPresent) { try await authenticator.getValidToken() }
+        }
+    }
+
+    // MARK: Email verification
+
+    @Test func lockedStorageDoesNotRevokeVerificationSession() async throws {
+        try await withSignedInDevice { device, store, token in
+            await self.signInRownd(store, token: token)
+            let start = try #require(await SuperTokensSessionBridge.captureEmailVerification(
+                endpoint: .init(Rownd.config.supertokens)
+            ))
+            device.lock()
+
+            #expect(await SuperTokensSessionBridge.validateSessionWithServer(start) == .indeterminate)
+            #expect(await !SuperTokensSessionBridge.clearRowndSessionRevokedOnServer(start, persistState: { _ in true }))
+            #expect(await MainActor.run { store.state.auth.accessToken } == token)
+        }
+    }
+
+    @Test func deviceLockingDuringVerificationProbeIsIndeterminate() async throws {
+        try await withSignedInDevice { device, store, token in
+            await self.signInRownd(store, token: token)
+            let start = try #require(await SuperTokensSessionBridge.captureEmailVerification(
+                endpoint: .init(Rownd.config.supertokens)
+            ))
+            SuperTokensURLProtocol.networkRequestExecutor = { _, completion in
+                device.lock()
+                completion(nil, nil, URLError(.networkConnectionLost))
+            }
+
+            #expect(await SuperTokensSessionBridge.validateSessionWithServer(start) == .indeterminate)
+            #expect(await MainActor.run { store.state.auth.accessToken } == token)
+        }
+    }
+
     // MARK: Helpers
 
     private static func tokens(_ handle: String) -> SuperTokensSessionTokens {
@@ -105,6 +157,16 @@ import UIKit
             accessToken: access, refreshToken: "refresh-\(handle)",
             frontToken: SuperTokensSessionBridge.buildFrontToken(from: access), antiCSRF: nil
         )
+    }
+
+    private func expectTemporaryFailure(_ body: () async throws -> Void) async {
+        do {
+            try await body()
+            Issue.record("Expected a temporary failure")
+        } catch AuthenticationError.serverError {
+        } catch {
+            Issue.record("Expected a temporary failure, got \(error)")
+        }
     }
 
     @MainActor private func signInRownd(_ store: Store<RowndState>, token: String) {
