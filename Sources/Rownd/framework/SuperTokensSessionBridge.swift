@@ -727,7 +727,17 @@ internal enum SuperTokensSessionBridge {
 
         if sessionAlreadyExists {
             let previousAccessToken = SuperTokens.getAccessToken()
-            let previousRefreshToken = storage.get(refreshTokenStorageKey)
+            let previousRefreshToken: String?
+            switch storage.read(refreshTokenStorageKey) {
+            case .value(let token):
+                previousRefreshToken = token
+            case .missing:
+                previousRefreshToken = nil
+            case .unreadable(let status):
+                // Without the current token, a failed refresh would be rolled back by deleting it.
+                logger.warning("Skipping SuperTokens session bootstrap because the current refresh token could not be read. OSStatus: \(status)")
+                return false
+            }
             guard storage.set(refreshTokenStorageKey, value: refreshToken) else {
                 logger.warning("Skipping SuperTokens session bootstrap because the refresh token could not be stored")
                 return false
@@ -767,12 +777,12 @@ internal enum SuperTokensSessionBridge {
         // storage back on any write failure, and returns true only on a fully
         // successful write. The token identity was already checked by validatedUserId
         // above, so a successful install needs no separate read-back verification.
-        guard SuperTokens.installSession(
+        guard installResponseSession(SuperTokensSessionTokens(
             accessToken: accessToken,
             refreshToken: refreshToken,
             frontToken: adoptedFrontToken,
-            antiCSRFToken: antiCSRF
-        ) else {
+            antiCSRF: antiCSRF
+        )) else {
             logger.warning("Skipping SuperTokens session bootstrap because the session could not be installed")
             return false
         }
@@ -1313,7 +1323,9 @@ internal enum SuperTokensSessionBridge {
     }
 
     private static func installResponseSession(_ tokens: SuperTokensSessionTokens) -> Bool {
-        SuperTokens.installSession(
+        // Up to 0.5.4 installSession clears the stored session when a write fails, and items can be deleted while locked.
+        guard !isSessionLocked(in: storage()) else { return false }
+        return SuperTokens.installSession(
             accessToken: tokens.accessToken,
             refreshToken: tokens.refreshToken,
             frontToken: tokens.frontToken,

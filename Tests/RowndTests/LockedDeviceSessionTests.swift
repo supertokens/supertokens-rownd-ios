@@ -149,6 +149,52 @@ import UIKit
         }
     }
 
+    // MARK: Writing tokens
+
+    @Test func bootstrapWhileLockedChangesNothing() async throws {
+        try await withSignedInDevice { device, _, token in
+            let before = device.values
+            device.lock()
+            #expect(await !self.bootstrapReplacement())
+            #expect(device.values == before)
+            #expect(device.mutations == 0)
+
+            device.unlock()
+            #expect(await SuperTokensSessionBridge.getAccessToken() == token)
+        }
+    }
+
+    @Test(arguments: [errSecInteractionNotAllowed, errSecAuthFailed])
+    func bootstrapThatCannotReadTheRefreshTokenNeverReplacesOrDeletesIt(status: OSStatus) async throws {
+        try await withSignedInDevice { device, _, token in
+            // Only the read before the write fails, as when the device is unlocked in between.
+            device.failNextRead(of: Self.refreshKey, with: status)
+            let before = device.values
+
+            #expect(await !self.bootstrapReplacement())
+            #expect(device.values == before)
+            #expect(device.mutations == 0)
+            #expect(await SuperTokensSessionBridge.getAccessToken() == token)
+        }
+    }
+
+    @Test func adoptionWhileLockedKeepsTheStoredSession() async throws {
+        try await withSignedInDevice { device, _, token in
+            let before = device.values
+            device.lock()
+            #expect(await SuperTokensSessionBridge.adoptResponseSession(
+                Self.tokens("other"), permit: SuperTokensSessionBridge.captureAuthOperationPermit()
+            ) == nil)
+            #expect(device.values == before)
+
+            device.unlock()
+            #expect(await SuperTokensSessionBridge.getAccessToken() == token)
+            #expect(await SuperTokensSessionBridge.adoptResponseSession(
+                Self.tokens("other"), permit: SuperTokensSessionBridge.captureAuthOperationPermit()
+            ) != nil)
+        }
+    }
+
     // MARK: Helpers
 
     private static func tokens(_ handle: String) -> SuperTokensSessionTokens {
@@ -157,6 +203,16 @@ import UIKit
             accessToken: access, refreshToken: "refresh-\(handle)",
             frontToken: SuperTokensSessionBridge.buildFrontToken(from: access), antiCSRF: nil
         )
+    }
+
+    private func bootstrapReplacement() async -> Bool {
+        await Task.detached {
+            let tokens = Self.tokens("replacement")
+            return SuperTokensSessionBridge.bootstrapSession(
+                accessToken: tokens.accessToken, refreshToken: tokens.refreshToken, frontToken: tokens.frontToken,
+                refreshSession: { false }
+            )
+        }.value
     }
 
     private func expectTemporaryFailure(_ body: () async throws -> Void) async {
