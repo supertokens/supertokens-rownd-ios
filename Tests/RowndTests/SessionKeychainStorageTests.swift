@@ -101,6 +101,18 @@ import Testing
             #expect(storage.read(Self.key) == .missing)
         }
     }
+
+    @Test func newItemsStayReadableAfterFirstUnlock() async throws {
+        try await withStorage { storage, keychain in
+            #expect(storage.set(Self.key, value: "token"))
+            #expect(keychain.addedAccessibility == kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
+
+            #expect(storage.set(Self.key, value: "rotated"))
+            #expect(storage.read(Self.key) == .value("rotated"))
+            #expect(storage.remove(Self.key))
+            #expect(storage.read(Self.key) == .missing)
+        }
+    }
 }
 
 private final class FakeKeychain {
@@ -108,6 +120,7 @@ private final class FakeKeychain {
     var readStatus: OSStatus?
     var writeStatus: OSStatus?
     var onMissingRead: () -> Void = {}
+    private(set) var addedAccessibility: String?
 
     var client: SessionKeychain {
         SessionKeychain(
@@ -123,6 +136,7 @@ private final class FakeKeychain {
                 if self.items[self.account(item)] != nil { return errSecDuplicateItem }
                 if let status = self.writeStatus { return status }
                 self.items[self.account(item)] = self.value(item)
+                self.addedAccessibility = item[kSecAttrAccessible as String] as? String
                 return errSecSuccess
             },
             update: { query, attributes in

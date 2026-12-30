@@ -1444,7 +1444,7 @@ internal struct SuperTokensKeychainSessionStorage: SuperTokensSessionStorage {
     private func add(_ key: String, data: Data) -> OSStatus {
         var item = baseQuery(key)
         item[kSecValueData as String] = data
-        item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         return keychain.add(item)
     }
 
